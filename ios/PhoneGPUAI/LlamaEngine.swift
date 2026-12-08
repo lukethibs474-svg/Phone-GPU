@@ -2,6 +2,7 @@
 // Every llama.cpp call happens on one serial queue: the library is not thread-safe per context.
 
 import Foundation
+import Metal
 import llama
 import os
 
@@ -10,6 +11,9 @@ struct AIError: LocalizedError {
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
 }
+
+/// llama.cpp could not run the model on the GPU (usually: iOS gave the app no more GPU memory).
+struct GpuFull: Error { let code: Int32; let detail: String }
 
 struct ChatMessage {
     let role: String
@@ -37,6 +41,17 @@ final class LlamaEngine {
     private let stateLock = NSLock()
     private var _modelId: String?
     private var _stop = false
+    // What is loaded, so it can be loaded again with fewer layers on the GPU.
+    private var loadedPath: String?
+    private var loadedContext = 4096
+    private var gpuLayers: Int32 = 999
+    private var layerCount: Int32 = 0
+    /// How many layers run on the GPU (nil: all of them). Shown in the app.
+    var gpuShare: String? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        guard model != nil, layerCount > 0, gpuLayers < layerCount else { return nil }
+        return gpuLayers == 0 ? "CPU only" : "\(gpuLayers) of \(layerCount) layers on the GPU"
+    }
 
     var modelId: String? { stateLock.lock(); defer { stateLock.unlock() }; return _modelId }
     func requestStop() { stateLock.lock(); _stop = true; stateLock.unlock() }
@@ -44,7 +59,28 @@ final class LlamaEngine {
 
     private init() {
         llama_backend_init()
+        // Keep llama.cpp's own error lines: they say why something failed.
+        llama_log_set({ level, text, _ in
+            guard let text, level.rawValue >= GGML_LOG_LEVEL_WARN.rawValue else { return }
+            LlamaEngine.noteLog(String(cString: text))
+        }, nil)
     }
+
+    private static let logLock = NSLock()
+    private static var recentLog: [String] = []
+    static func noteLog(_ line: String) {
+        let l = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !l.isEmpty else { return }
+        logLock.lock(); recentLog.append(l); if recentLog.count > 6 { recentLog.removeFirst() }; logLock.unlock()
+    }
+    private static func takeLog() -> String {
+        logLock.lock(); defer { recentLog.removeAll(); logLock.unlock() }
+        return recentLog.suffix(2).joined(separator: " / ")
+    }
+
+    /// What iOS lets one app keep on the GPU.
+    static var gpuBudget: UInt64 { MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? 0 }
+    private static func savedLayersKey(_ id: String) -> String { "gpuLayers.\(id)" }
 
     /// Bytes this app may still allocate before iOS ends it.
     static var availableMemory: UInt64 { UInt64(os_proc_available_memory()) }
@@ -52,38 +88,72 @@ final class LlamaEngine {
     func load(path: String, id: String, contextSize: Int, progress: @escaping (Double) -> Void) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async {
-                self.unloadOnQueue()
-                var mp = llama_model_default_params()
-                mp.n_gpu_layers = 999
-                let box = Unmanaged.passRetained(ProgressBox(progress))
-                mp.progress_callback = { p, ud in
-                    if let ud { Unmanaged<ProgressBox>.fromOpaque(ud).takeUnretainedValue().f(Double(p)) }
-                    return true
-                }
-                mp.progress_callback_user_data = box.toOpaque()
-                let m = llama_model_load_from_file(path, mp)
-                box.release()
-                guard let m else {
-                    c.resume(throwing: AIError("could not read the model file (is it a GGUF chat model?)"))
-                    return
-                }
-                var cp = llama_context_default_params()
-                cp.n_ctx = UInt32(contextSize)
-                cp.n_batch = 512
-                cp.n_ubatch = 512
-                let threads = Int32(max(1, min(6, ProcessInfo.processInfo.activeProcessorCount - 2)))
-                cp.n_threads = threads
-                cp.n_threads_batch = threads
-                guard let cx = llama_init_from_model(m, cp) else {
-                    llama_model_free(m)
-                    c.resume(throwing: AIError("not enough memory for the model's working space; try a smaller model"))
-                    return
-                }
-                self.model = m
-                self.ctx = cx
-                self.stateLock.lock(); self._modelId = id; self.stateLock.unlock()
-                c.resume()
+                // Start from what fit last time; a big model on its first load gets a share of the GPU
+                // that fits iOS's limit for one app (weights + working space).
+                var layers: Int32 = 999
+                let saved = UserDefaults.standard.object(forKey: Self.savedLayersKey(id)) as? Int
+                if let saved { layers = Int32(saved) }
+                do {
+                    try self.loadOnQueue(path: path, id: id, contextSize: contextSize, gpuLayers: layers, progress: progress)
+                    if saved == nil, let f = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber,
+                       Self.gpuBudget > 0 {
+                        let room = Double(Self.gpuBudget) * 0.8 - 700e6 // working space and the KV cache
+                        let size = f.doubleValue
+                        if size > room, self.layerCount > 0 {
+                            let fit = Int32(max(0, Double(self.layerCount) * room / size))
+                            try self.loadOnQueue(path: path, id: id, contextSize: contextSize, gpuLayers: fit, progress: progress)
+                        }
+                    }
+                    c.resume()
+                } catch { c.resume(throwing: error) }
             }
+        }
+    }
+
+    private func loadOnQueue(path: String, id: String, contextSize: Int, gpuLayers layers: Int32,
+                             progress: @escaping (Double) -> Void) throws {
+        unloadOnQueue()
+        var mp = llama_model_default_params()
+        mp.n_gpu_layers = layers
+        let box = Unmanaged.passRetained(ProgressBox(progress))
+        mp.progress_callback = { p, ud in
+            if let ud { Unmanaged<ProgressBox>.fromOpaque(ud).takeUnretainedValue().f(Double(p)) }
+            return true
+        }
+        mp.progress_callback_user_data = box.toOpaque()
+        let m = llama_model_load_from_file(path, mp)
+        box.release()
+        guard let m else { throw AIError("could not read the model file (is it a GGUF chat model?)") }
+        var cp = llama_context_default_params()
+        cp.n_ctx = UInt32(contextSize)
+        cp.n_batch = 512
+        cp.n_ubatch = 256
+        let threads = Int32(max(1, min(6, ProcessInfo.processInfo.activeProcessorCount - 2)))
+        cp.n_threads = threads
+        cp.n_threads_batch = threads
+        guard let cx = llama_init_from_model(m, cp) else {
+            llama_model_free(m)
+            throw AIError("not enough memory for the model's working space; try a smaller model")
+        }
+        let n = llama_model_n_layer(m)
+        stateLock.lock()
+        model = m; ctx = cx; _modelId = id
+        loadedPath = path; loadedContext = contextSize
+        layerCount = n; gpuLayers = min(layers, n)
+        stateLock.unlock()
+    }
+
+    /// The GPU ran out of room while answering: load the model again with fewer layers on the GPU
+    /// (the rest run on the CPU), and remember that for next time. False when already on the CPU.
+    private func shrinkGpuShare() -> Bool {
+        guard let path = loadedPath, let id = modelId, gpuLayers > 0 else { return false }
+        let next: Int32 = gpuLayers >= layerCount ? layerCount * 3 / 4 : gpuLayers > 8 ? gpuLayers * 2 / 3 : 0
+        do {
+            try loadOnQueue(path: path, id: id, contextSize: loadedContext, gpuLayers: next, progress: { _ in })
+            UserDefaults.standard.set(Int(next), forKey: Self.savedLayersKey(id))
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -96,9 +166,11 @@ final class LlamaEngine {
     private func unloadOnQueue() {
         if let ctx { llama_free(ctx) }
         if let model { llama_model_free(model) }
+        stateLock.lock()
         ctx = nil
         model = nil
-        stateLock.lock(); _modelId = nil; stateLock.unlock()
+        _modelId = nil
+        stateLock.unlock()
     }
 
     /// Answer a chat. `onText` gets each new piece of the answer (on the engine's queue).
@@ -107,8 +179,22 @@ final class LlamaEngine {
         stateLock.lock(); _stop = false; stateLock.unlock()
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<GenerateResult, Error>) in
             queue.async {
-                do { c.resume(returning: try self.generateOnQueue(messages, maxTokens, temperature, stop, onText)) }
-                catch { c.resume(throwing: error) }
+                var attempt = 0
+                while true {
+                    do {
+                        c.resume(returning: try self.generateOnQueue(messages, maxTokens, temperature, stop, onText))
+                        return
+                    } catch let e as GpuFull {
+                        // Nothing was said yet: try again with less of the model on the GPU.
+                        attempt += 1
+                        if attempt <= 4, self.shrinkGpuShare() { continue }
+                        c.resume(throwing: AIError("the iPhone ran out of GPU memory for this model (code \(e.code)\(e.detail.isEmpty ? "" : ": " + e.detail)). Pick a smaller model."))
+                        return
+                    } catch {
+                        c.resume(throwing: error)
+                        return
+                    }
+                }
             }
         }
     }
@@ -174,6 +260,7 @@ final class LlamaEngine {
             let rc = tokens.withUnsafeMutableBufferPointer { p in
                 llama_decode(ctx, llama_batch_get_one(p.baseAddress! + i, Int32(n)))
             }
+            if rc < 0 { throw GpuFull(code: rc, detail: Self.takeLog()) }
             if rc != 0 { throw AIError("the model could not read the question (code \(rc))") }
             i += n
         }

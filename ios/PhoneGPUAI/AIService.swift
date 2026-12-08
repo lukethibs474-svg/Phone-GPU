@@ -173,7 +173,8 @@ final class AIService: ObservableObject {
             self.update { $0.progress = p }
             self.reply(id, ["kind": "progress", "progress": p, "text": "Putting the model on the GPU…"])
         }
-        update { $0.model = model; $0.loading = false; $0.progress = 1; $0.text = "Ready" }
+        let share = LlamaEngine.shared.gpuShare
+        update { $0.model = model; $0.loading = false; $0.progress = 1; $0.text = share.map { "Ready (\($0))" } ?? "Ready" }
     }
 
     private func chat(_ model: String, _ m: [String: Any], _ id: Any?) async throws {
@@ -194,6 +195,9 @@ final class AIService: ObservableObject {
         let r = try await LlamaEngine.shared.generate(messages: messages, maxTokens: maxTokens, temperature: temperature, stop: stop) { piece in
             self.reply(id, ["kind": "delta", "text": piece])
         }
+        // A retry may have moved part of the model to the CPU: say so, and clear the old error.
+        let share = LlamaEngine.shared.gpuShare
+        update { $0.error = nil; $0.text = share.map { "Ready (\($0))" } ?? "Ready" }
         reply(id, ["kind": "done", "text": r.text, "finish": r.finish, "model": model,
                    "usage": ["prompt_tokens": r.promptTokens, "completion_tokens": r.completionTokens,
                              "total_tokens": r.promptTokens + r.completionTokens]])

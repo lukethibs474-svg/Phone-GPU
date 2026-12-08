@@ -546,35 +546,73 @@ export class PhoneGpuDaemon extends EventEmitter {
     const handle = {};
     res.on('close', () => { if (!res.writableEnded) handle.stop?.(); });
     const stop = Array.isArray(body.stop_sequences) && body.stop_sequences.length ? body.stop_sequences : undefined;
-    const reason = f => f === 'length' ? 'max_tokens' : 'end_turn';
+    const tools = Array.isArray(body.tools) && body.tools.length && body.tool_choice?.type !== 'none' ? body.tools : null;
+    const reason = (f, calls) => calls ? 'tool_use' : f === 'length' ? 'max_tokens' : 'end_turn';
     const shown = body.model || model;
+    // Errors that retrying won't fix are reported as such, so Claude Code shows them instead of
+    // retrying for minutes.
+    const failure = e => /disconnected|Connect your iPhone|busy|timed out/i.test(e.message)
+      ? [529, 'overloaded_error'] : [400, 'invalid_request_error'];
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       ev('message_start', { message: { id, type: 'message', role: 'assistant', model: shown, content: [], stop_reason: null, stop_sequence: null,
         usage: { input_tokens: inTokens, output_tokens: 0 } } });
-      ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
       ev('ping', {});
-      let outTokens = 0;
+      let outTokens = 0, full = '', sent = 0, open = false, index = 0;
+      const sendText = t => {
+        if (!t) return;
+        if (!open) { ev('content_block_start', { index, content_block: { type: 'text', text: '' } }); open = true; }
+        ev('content_block_delta', { index, delta: { type: 'text_delta', text: t } });
+      };
+      // With tools, text is held back from where a tool call may be starting.
+      const flush = () => {
+        let upto = full.length;
+        if (tools) {
+          const tag = full.indexOf('<tool_call', sent);
+          if (tag >= 0) upto = tag;
+          else if (/^\s*[{`]/.test(full)) upto = sent; // may be a bare JSON call
+          else upto = Math.max(sent, full.length - 10); // a tag may be half-written
+        }
+        if (upto > sent) { sendText(full.slice(sent, upto)); sent = upto; }
+      };
       try {
         const out = await this.chat({ messages, model, max_tokens: maxTokens, temperature: body.temperature, stop },
-          text => { outTokens++; ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text } }); }, handle);
-        ev('content_block_stop', { index: 0 });
-        ev('message_delta', { delta: { stop_reason: reason(out.finish), stop_sequence: null }, usage: { output_tokens: out.usage?.completion_tokens || outTokens } });
+          text => { outTokens++; full += text; flush(); }, handle);
+        full = out.text ?? full;
+        let calls = [];
+        if (tools) {
+          const parsed = parseToolCalls(full.slice(sent), tools);
+          calls = parsed.calls;
+          sendText(calls.length ? parsed.text : full.slice(sent));
+        } else if (full.length > sent) sendText(full.slice(sent));
+        if (!open && !calls.length) sendText(' ');
+        if (open) { ev('content_block_stop', { index }); index++; }
+        for (const c of calls) {
+          ev('content_block_start', { index, content_block: { type: 'tool_use', id: c.id, name: c.name, input: {} } });
+          ev('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(c.input) } });
+          ev('content_block_stop', { index });
+          index++;
+        }
+        ev('message_delta', { delta: { stop_reason: reason(out.finish, calls.length), stop_sequence: null },
+          usage: { output_tokens: out.usage?.completion_tokens || outTokens } });
         ev('message_stop', {});
       } catch (e) {
-        ev('error', { error: { type: 'api_error', message: `PhoneGPU: ${e.message}` } });
+        ev('error', { error: { type: failure(e)[1], message: `PhoneGPU: ${e.message}` } });
       }
       res.end();
       return;
     }
     try {
       const out = await this.chat({ messages, model, max_tokens: maxTokens, temperature: body.temperature, stop }, () => {}, handle);
-      json(res, 200, { id, type: 'message', role: 'assistant', model: shown, content: [{ type: 'text', text: out.text || '' }],
-        stop_reason: reason(out.finish), stop_sequence: null,
+      const { text, calls } = tools ? parseToolCalls(out.text || '', tools) : { text: out.text || '', calls: [] };
+      const content = [...(text || !calls.length ? [{ type: 'text', text: text || '' }] : []), ...calls];
+      json(res, 200, { id, type: 'message', role: 'assistant', model: shown, content,
+        stop_reason: reason(out.finish, calls.length), stop_sequence: null,
         usage: { input_tokens: out.usage?.prompt_tokens || inTokens, output_tokens: out.usage?.completion_tokens || 0 } });
     } catch (e) {
-      json(res, 529, { type: 'error', error: { type: 'overloaded_error', message: `PhoneGPU: ${e.message}` } });
+      const [status, type] = failure(e);
+      json(res, status, { type: 'error', error: { type, message: `PhoneGPU: ${e.message}` } });
     }
   }
 
@@ -898,8 +936,11 @@ function blockText(content, room = 4000) {
   if (!Array.isArray(content)) return '';
   return content.map(b => {
     if (b.type === 'text') return b.text;
-    if (b.type === 'tool_use') return `[used the tool ${b.name}: ${JSON.stringify(b.input).slice(0, 300)}]`;
-    if (b.type === 'tool_result') { const t = blockText(b.content, room); return `[tool result] ${t.length > 1500 ? t.slice(0, 1500) + ' …' : t}`; }
+    if (b.type === 'tool_use') return `<tool_call>${JSON.stringify({ name: b.name, input: b.input }).slice(0, 600)}</tool_call>`;
+    if (b.type === 'tool_result') {
+      const t = blockText(b.content, room);
+      return `<tool_result${b.is_error ? ' error' : ''}>${t.length > 1500 ? t.slice(0, 1500) + ' …' : t}</tool_result>`;
+    }
     if (b.type === 'image') return '[an image]';
     return '';
   }).filter(Boolean).join('\n');
@@ -910,9 +951,63 @@ function blockText(content, room = 4000) {
  * characters (≈2,500 tokens, inside a 4k context with room for the answer): the start of the
  * system prompt, then the newest turns that fit. Roles alternate as the chat templates expect.
  */
+// ---- Tools for small models: Claude Code works by calling tools (read a file, run a command).
+// The phone's model gets a short list of them and writes calls as
+// <tool_call>{"name": "...", "input": {...}}</tool_call>, which become tool_use blocks.
+const TOOL_ORDER = ['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'LS', 'TodoWrite', 'WebFetch'];
+export function toolPrompt(tools, budget = 1600) {
+  const sorted = [...tools].sort((a, b) => {
+    const ia = TOOL_ORDER.indexOf(a.name), ib = TOOL_ORDER.indexOf(b.name);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const lines = [];
+  let used = 0;
+  for (const t of sorted) {
+    const props = t.input_schema?.properties || {};
+    const req = new Set(t.input_schema?.required || []);
+    const args = Object.keys(props).filter(k => req.has(k)).map(k => `${k}: ${props[k].type || 'any'}`);
+    const opt = Object.keys(props).filter(k => !req.has(k)).slice(0, 3).map(k => `${k}?`);
+    const desc = (t.description || '').split(/(?<=\.)\s/)[0].slice(0, 90);
+    const line = `- ${t.name}(${[...args, ...opt].join(', ')}): ${desc}`;
+    if (used + line.length > budget) break;
+    lines.push(line); used += line.length;
+  }
+  return '\nYou can use these tools. To use one, answer with exactly one line\n' +
+    '<tool_call>{"name": "TOOL", "input": {...}}</tool_call>\nand nothing after it; the result comes back ' +
+    'as <tool_result>. Use a tool when the task needs files or commands; otherwise answer in plain text.\n' + lines.join('\n');
+}
+
+/** Splits a model's answer into text and tool calls (tolerant of how small models write them). */
+export function parseToolCalls(text, tools) {
+  const names = new Set((tools || []).map(t => t.name));
+  const calls = [];
+  let rest = text.replace(/<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/g, (all, body) => {
+    const call = readCall(body, names);
+    if (!call) return all;
+    calls.push(call);
+    return '';
+  });
+  // No tags, but the whole answer is one JSON call (some models drop the tags).
+  if (!calls.length) {
+    const call = readCall(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''), names);
+    if (call) { calls.push(call); rest = ''; }
+  }
+  return { text: rest.trim(), calls };
+}
+function readCall(body, names) {
+  const start = body.indexOf('{'), end = body.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let o; try { o = JSON.parse(body.slice(start, end + 1)); } catch { return null; }
+  const name = o.name || o.tool || o.function?.name;
+  let input = o.input ?? o.arguments ?? o.parameters ?? o.function?.arguments ?? {};
+  if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = {}; } }
+  if (!name || !names.has(name) || typeof input !== 'object') return null;
+  return { type: 'tool_use', id: 'toolu_' + Math.random().toString(36).slice(2, 14) + Date.now().toString(36), name, input };
+}
+
 export function fitForPhone(system, messages, tools, budget = 10_000) {
   let sys = blockText(system);
-  const toolNote = Array.isArray(tools) && tools.length ? '\nYou cannot call tools here: answer in plain text.' : '';
+  const toolNote = Array.isArray(tools) && tools.length ? toolPrompt(tools) : '';
   if (sys.length > 1800) sys = sys.slice(0, 1800) + ' …';
   sys = (sys ? sys + '\n' : '') + 'You are a small model running on an iPhone through PhoneGPU. Keep answers short.' + toolNote;
   let room = budget - sys.length;

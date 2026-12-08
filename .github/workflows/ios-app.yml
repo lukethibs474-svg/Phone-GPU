@@ -1,3 +1,4 @@
+# (build trigger)
 # Builds the PhoneGPU iPhone app on GitHub's Mac (no Mac needed here) and publishes the unsigned
 # .ipa on the ios-build branch. The PhoneGPU Windows app fetches it from there and signs and
 # installs it with your Apple ID over USB.

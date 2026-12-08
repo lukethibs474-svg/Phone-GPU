@@ -4,7 +4,15 @@
 # plumesign (MIT, https://github.com/claration/impactor). Your Apple ID and password are typed
 # here, into plumesign, and go only to Apple.
 
-$ErrorActionPreference = 'Stop'
+# 'Continue', not 'Stop': plumesign logs to stderr, which Windows PowerShell would treat as a failure.
+$ErrorActionPreference = 'Continue'
+# Never close the window on an unexpected error: show it and wait.
+trap {
+    Write-Host ''
+    Write-Host "Something went wrong: $_" -ForegroundColor Red
+    Read-Host 'Press Enter to close'
+    exit 1
+}
 $Root = Split-Path -Parent $PSScriptRoot
 $Tool = Join-Path $Root 'tools\impactor\plumesign.exe'
 $Ipa = Join-Path $Root 'tools\impactor\PhoneGPUAI.ipa'
@@ -31,12 +39,15 @@ Write-Host '  2. If the iPhone asks "Trust This Computer?", tap Trust.'
 Write-Host ''
 
 # Sign in to Apple once; plumesign remembers the account.
-$accounts = (& $Tool account list 2>&1 | Out-String)
+$accounts = (& $Tool account list 2>&1 | ForEach-Object { "$_" } | Out-String)
 if ($accounts -notmatch '@') {
     Write-Host 'Sign in with your Apple ID (a free one works). It is used to sign the app for your own iPhone.' -ForegroundColor Yellow
     Write-Host 'If Apple asks for a code, it appears on your iPhone or other Apple devices.'
     Write-Host ''
-    & $Tool account login
+    $appleId = ''
+    while ($appleId -notmatch '@') { $appleId = (Read-Host 'Apple ID email').Trim() }
+    Write-Host 'Now your Apple ID password (it is not shown while you type):'
+    & $Tool account login -u $appleId
     if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Signing in to Apple did not work. Check the Apple ID and password and try again.' }
 } else {
     Write-Host 'Using your saved Apple ID.'

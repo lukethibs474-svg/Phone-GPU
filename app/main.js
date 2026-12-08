@@ -4,7 +4,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { constants as osConstants, setPriority } from 'node:os';
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
@@ -222,40 +222,149 @@ const runGit = (args, opts = {}) => new Promise((resolve, reject) => {
   p.on('error', reject);
   p.on('close', code => code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(Buffer.concat(err).toString().trim() || `git exited ${code}`)));
 });
+const lastInstallFile = join(impactorDir, 'last-install.json');
+const plumesign = join(impactorDir, 'plumesign.exe');
+const ipaFile = join(impactorDir, 'PhoneGPUAI.ipa');
+// Auto-renewal state, shown on the AI tab.
+const renew = { state: 'idle', message: '', at: null, plugged: [] };
 function iphoneAppInfo() {
   let installed = null;
-  try { installed = JSON.parse(readFileSync(join(impactorDir, 'last-install.json'), 'utf8').replace(/^\uFEFF/, '')).installed; } catch {}
+  try { installed = JSON.parse(readFileSync(lastInstallFile, 'utf8').replace(/^﻿/, '')).installed; } catch {}
   return {
-    tool: existsSync(join(impactorDir, 'plumesign.exe')),
+    tool: existsSync(plumesign),
     installed, expires: installed ? new Date(Date.parse(installed) + 7 * 86400e3).toISOString() : null,
+    renew: { ...renew, plugged: renew.plugged.length > 0 },
   };
 }
-ipcMain.handle('iphone-app-info', () => iphoneAppInfo());
-ipcMain.handle('iphone-app-install', async () => {
-  if (!existsSync(join(impactorDir, 'plumesign.exe'))) return { ok: false, error: 'tools\\impactor\\plumesign.exe is missing.' };
+/** Gets the newest app build from GitHub into tools\impactor\PhoneGPUAI.ipa. */
+async function fetchIpa() {
   try {
     await runGit(['fetch', '--quiet', 'origin', 'ios-build']);
   } catch (e) {
-    return { ok: false, error: /couldn't find remote ref|not found/i.test(e.message)
+    throw new Error(/couldn't find remote ref|not found/i.test(e.message)
       ? 'The iPhone app has not been built yet: GitHub builds it a few minutes after the code is pushed. Try again shortly.'
       : /does not appear to be a git repository|No such remote|not a git repository/i.test(e.message)
         ? 'This PhoneGPU folder is not linked to its GitHub repository yet.'
-        : `Could not get the app build from GitHub: ${e.message}` };
+        : `Could not get the app build from GitHub: ${e.message}`);
   }
+  let ipa;
   try {
-    const ipa = await runGit(['show', 'origin/ios-build:PhoneGPUAI.ipa'], { maxBuffer: 1 << 30 });
-    writeFileSync(join(impactorDir, 'PhoneGPUAI.ipa'), ipa);
-    let built = null;
-    try { built = JSON.parse((await runGit(['show', 'origin/ios-build:build.json'])).toString()).built; } catch {}
+    ipa = await runGit(['show', 'origin/ios-build:PhoneGPUAI.ipa'], { maxBuffer: 1 << 30 });
+  } catch (e) {
+    throw new Error(`Could not unpack the app build: ${e.message}`);
+  }
+  writeFileSync(ipaFile, ipa);
+  let built = null;
+  try { built = JSON.parse((await runGit(['show', 'origin/ios-build:build.json'])).toString()).built; } catch {}
+  return { built, sizeMB: Math.round(ipa.length / 1e5) / 10 };
+}
+ipcMain.handle('iphone-app-info', () => iphoneAppInfo());
+ipcMain.handle('iphone-app-install', async () => {
+  if (!existsSync(plumesign)) return { ok: false, error: 'tools\\impactor\\plumesign.exe is missing.' };
+  if (renew.state === 'running') return { ok: false, error: 'The app is being renewed on the iPhone right now; wait a minute.' };
+  try {
+    const r = await fetchIpa();
     const script = join(root, 'launcher', 'install-iphone-app.ps1');
     spawn('cmd.exe', ['/c', 'start', 'Install PhoneGPU AI', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
       { cwd: root, detached: true, stdio: 'ignore', windowsHide: false }).unref();
     daemon.log('installing the PhoneGPU iPhone app (see the install window)');
-    return { ok: true, built, sizeMB: Math.round(ipa.length / 1e5) / 10 };
+    return { ok: true, ...r };
   } catch (e) {
-    return { ok: false, error: `Could not unpack the app build: ${e.message}` };
+    return { ok: false, error: e.message };
   }
 });
+
+// ---- Automatic renewal: a free Apple ID's app stops working after 7 days. When the iPhone is
+// plugged in by USB and the app was installed more than RENEW_AFTER_DAYS ago, it is signed and
+// installed again in the background with the Apple ID saved by the first install. Never during a
+// game or an AI answer: reinstalling closes the app on the phone.
+const RENEW_AFTER_DAYS = 3;
+const RENEW_RETRY_MS = 30 * 60e3;
+const RENEW_TIMEOUT_MS = 6 * 60e3;
+const renewLog = join(root, 'logs', 'iphone-renew.log');
+let lastRenewTry = 0;
+// USB serial (as Windows shows it) -> the iPhone's UDID: newer iPhones put a dash after 8 digits.
+const udidOf = serial => /^[0-9A-F]{24}$/i.test(serial) ? `${serial.slice(0, 8)}-${serial.slice(8)}` : serial;
+const runPlumesign = (args, ms) => new Promise(resolve => {
+  // stdin closed: if plumesign wants to ask anything (a password, a code), it fails instead of waiting.
+  const p = spawn(plumesign, args, { cwd: impactorDir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; });
+  const t = setTimeout(() => { out += '\n(timed out)'; p.kill(); }, ms);
+  p.on('error', e => { clearTimeout(t); resolve({ code: -1, out: out + e.message }); });
+  p.on('close', code => { clearTimeout(t); resolve({ code, out }); });
+});
+function renewLogWrite(text) {
+  try { appendFileSync(renewLog, `\n==== ${new Date().toISOString()}\n${text}\n`); } catch {}
+}
+function setRenew(state, message) {
+  Object.assign(renew, { state, message, at: new Date().toISOString() });
+  win?.webContents.send('iphone-app', iphoneAppInfo());
+}
+function phoneBusy() {
+  const gaming = Date.now() - (daemon.lastRenderAt || 0) < 60e3;
+  return gaming || (daemon.aiReqs?.size || 0) > 0;
+}
+async function maybeRenew() {
+  const serial = renew.plugged[0];
+  if (!serial || renew.state === 'running' || !existsSync(plumesign)) return;
+  const info = iphoneAppInfo();
+  if (!info.installed) return; // never installed from here: the Install button does the first one
+  if (Date.now() - Date.parse(info.installed) < RENEW_AFTER_DAYS * 86400e3) return;
+  if (Date.now() - lastRenewTry < RENEW_RETRY_MS) return;
+  if (phoneBusy()) {
+    if (renew.state !== 'waiting') setRenew('waiting', 'The iPhone app will renew itself once the game or AI answer is finished.');
+    return;
+  }
+  lastRenewTry = Date.now();
+  setRenew('running', 'Renewing the app on the plugged-in iPhone…');
+  daemon.log('renewing the PhoneGPU iPhone app (plugged in by USB)');
+  try {
+    const accounts = await runPlumesign(['account', 'list'], 30e3);
+    if (!/@/.test(accounts.out)) throw new Error('No saved Apple ID: press "Install the iPhone app" once to sign in.');
+    try { await fetchIpa(); } catch (e) {
+      if (!existsSync(ipaFile)) throw e;
+      renewLogWrite(`using the app build already here (${e.message})`);
+    }
+    const r = await runPlumesign(['sign', '--package', ipaFile, '--apple-id', '--register-and-install', '--udid', udidOf(serial)], RENEW_TIMEOUT_MS);
+    renewLogWrite(r.out);
+    if (r.code !== 0) {
+      const why = /password|2fa|two-factor|verification|code|login|session|unauthori/i.test(r.out)
+        ? 'Apple wants you to sign in again: press "Install the iPhone app".'
+        : /locked|passcode/i.test(r.out) ? 'Unlock the iPhone; it tries again in 30 minutes (or press Install).'
+          : 'It tries again in 30 minutes, or press "Install the iPhone app".';
+      throw new Error(`Renewing did not work. ${why} (details: logs\\iphone-renew.log)`);
+    }
+    writeFileSync(lastInstallFile, JSON.stringify({ installed: new Date().toISOString(), auto: true }, null, 2));
+    setRenew('done', `Renewed automatically ${new Date().toLocaleString()}.`);
+    daemon.log('the PhoneGPU iPhone app was renewed for another 7 days');
+  } catch (e) {
+    setRenew('failed', e.message);
+    daemon.log(`iPhone app renewal: ${e.message}`);
+  }
+}
+let iphoneWatcher = null;
+function watchIphone() {
+  const script = join(root, 'launcher', 'watch-iphone.ps1');
+  if (!existsSync(script)) return;
+  iphoneWatcher = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+    { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let buf = '';
+  iphoneWatcher.stdout.on('data', d => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('IPHONES')) continue;
+      const now = line.slice(7).trim().split(',').filter(Boolean);
+      const fresh = now.some(s => !renew.plugged.includes(s));
+      renew.plugged = now;
+      if (fresh) lastRenewTry = 0; // plugged in again: try now, even if the last try failed
+      maybeRenew();
+    }
+  });
+  iphoneWatcher.on('close', () => { iphoneWatcher = null; });
+}
 
 // ---- Claude Code: the phone's model as an MCP tool, or as the model Claude Code itself talks to
 const mcpScript = join(root, 'phonegpud', 'mcp.js');
@@ -359,6 +468,7 @@ setInterval(push, 1000);
 
 app.whenReady().then(async () => {
   createWindow();
+  watchIphone();
   if (!globalShortcut.register(OVERLAY_HOTKEY, () => overlay.toggle())) {
     daemon.log('Ctrl+Shift+G is taken by another app; use the overlay button instead');
   }
@@ -369,7 +479,7 @@ app.whenReady().then(async () => {
   }
 });
 // Closing the main window quits everything, including the overlay.
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); iphoneWatcher?.kill(); });
 app.on('window-all-closed', async () => {
   overlay.close();
   closeLaptopGpu();

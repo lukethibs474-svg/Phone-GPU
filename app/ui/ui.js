@@ -373,15 +373,20 @@ function setEngineUi(engine) {
 
 // ---- the iPhone app
 function appMsg(t, bad) { $('app-msg').textContent = t; $('app-msg').className = 'small ' + (bad ? 'error' : 'dim'); }
-async function refreshAppInfo() {
-  const i = await api.iphoneAppInfo();
+function showAppInfo(i) {
   if (!i.tool) { appMsg('The installer (tools\\impactor\\plumesign.exe) is missing.', true); $('app-install').disabled = true; return; }
+  const r = i.renew || {};
+  if (r.state === 'running' || r.state === 'waiting' || r.state === 'failed') { appMsg(r.message, r.state === 'failed'); return; }
   if (i.installed) {
     const left = Math.ceil((Date.parse(i.expires) - Date.now()) / 86400e3);
-    appMsg(left > 0 ? `Installed ${new Date(i.installed).toLocaleDateString()}. Works for ${left} more day${left === 1 ? '' : 's'}; press Install again to renew.`
-      : 'The app on the iPhone has expired (7 days with a free Apple ID): press Install to renew it.', left <= 0);
+    const when = r.state === 'done' ? r.message : `Installed ${new Date(i.installed).toLocaleDateString()}.`;
+    appMsg(left > 0 ? `${when} Works for ${left} more day${left === 1 ? '' : 's'}; it renews itself whenever the iPhone is plugged in after 3 days.`
+      : 'The app on the iPhone has expired (7 days with a free Apple ID): plug the iPhone in to renew it, or press Install.', left <= 0);
   } else appMsg('');
 }
+async function refreshAppInfo() { showAppInfo(await api.iphoneAppInfo()); }
+api.onIphoneApp(showAppInfo);
+setInterval(refreshAppInfo, 60000);
 refreshAppInfo();
 $('app-install').addEventListener('click', async () => {
   $('app-install').disabled = true;

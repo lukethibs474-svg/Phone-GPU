@@ -588,6 +588,10 @@ export class PhoneGpuDaemon extends EventEmitter {
 
   pickWorker(wanted) {
     let best = null;
+    // The GPU this work was made for is gone (the phone's page restarted and came back as a new
+    // GPU): send it to whichever phone is here now. Waiting for the old one would hang the game
+    // forever; the driver notices the new GPU in the reply and sends everything again.
+    if (wanted != null && !this.workers.has(wanted)) wanted = null;
     // A browser on this laptop only stands in when no phone is connected: once a phone is here,
     // a leftover laptop tab must not take the game's work.
     const phoneHere = [...this.workers.values()].some(w => w.ready && !w.native && !isLocal(w));

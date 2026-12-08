@@ -100,7 +100,7 @@ pub unsafe extern "system" fn acquire_next_image(
 
 pub unsafe extern "system" fn queue_present(queue: vk::Queue, info: *const vk::PresentInfoKHR<'_>) -> vk::Result {
     let i = &*info;
-    let worker = obj::<Queue>(queue.as_raw()).worker_id;
+    let worker = crate::render::live_worker(obj::<Queue>(queue.as_raw()).worker_id);
     let chains = std::slice::from_raw_parts(i.p_swapchains, i.swapchain_count as usize);
     let indices = std::slice::from_raw_parts(i.p_image_indices, i.swapchain_count as usize);
     for (k, sc) in chains.iter().enumerate() {

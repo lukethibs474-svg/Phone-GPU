@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('phonegpu', {
   aiImportGgufFile: () => ipcRenderer.invoke('ai-import-gguf-file'),
   iphoneAppInfo: () => ipcRenderer.invoke('iphone-app-info'),
   iphoneAppInstall: () => ipcRenderer.invoke('iphone-app-install'),
+  onIphoneApp: cb => ipcRenderer.on('iphone-app', (_e, i) => cb(i)),
   aiRemoveImport: id => ipcRenderer.invoke('ai-remove-import', id),
   claudeInfo: () => ipcRenderer.invoke('claude-info'),
   claudeAddMcp: () => ipcRenderer.invoke('claude-add-mcp'),

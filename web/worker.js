@@ -58,7 +58,15 @@ async function initGPU() {
   device.lost.then(info => {
     log(`GPU device lost: ${info.message}`);
     device = null;
-    if (running) initGPU().then(() => log('GPU device recreated')).catch(e => fail(e));
+    if (!running || info.reason === 'destroyed') return;
+    // Everything the game had on the GPU went with it (textures, buffers, pipelines), so a new
+    // device here would only answer "GPU not ready" or draw nothing. Start the page afresh: it
+    // frees the memory (usually why iOS took the GPU away) and joins the laptop as a new GPU,
+    // and the laptop's driver then sends the game's data to it again.
+    setState('GPU was reset by iOS, restarting…', 'warn');
+    try { ws?.close(); } catch {}
+    const u = new URL(location.href); u.searchParams.set('autostart', '1');
+    setTimeout(() => location.replace(u), 300);
   });
   device.addEventListener?.('uncapturederror', e => log(`GPU error: ${e.error.message}`));
   pipelines.clear();

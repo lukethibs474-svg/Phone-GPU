@@ -2222,6 +2222,36 @@ pub(crate) fn buffer_destroyed(h: u64) {
     }
     RELEASED_BUFFERS.lock().unwrap().push(h.to_string());
 }
+/// GPUs that went away and the GPU that took over their work (the phone's page restarted and
+/// reconnected under a new id). Followed when choosing where the next frame goes.
+static MOVED: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
+/// The GPU that now stands in for `worker` (itself if it never went away).
+pub(crate) fn live_worker(mut worker: u64) -> u64 {
+    let moved = MOVED.lock().unwrap();
+    for _ in 0..16 {
+        match moved.get(&worker) {
+            Some(&w) if w != worker => worker = w,
+            _ => break,
+        }
+    }
+    worker
+}
+/// A reply came from another GPU than the job was made for: the old one is gone. From now on
+/// work goes to the new one, which holds nothing yet, so everything is sent again.
+fn note_reply_worker(job_worker: u64, reply: &Value) {
+    let Some(actual) = reply["timing"]["worker"].as_u64() else { return };
+    if actual == 0 || actual == job_worker || dual_on() {
+        return;
+    }
+    let mut moved = MOVED.lock().unwrap();
+    if moved.get(&job_worker) == Some(&actual) {
+        return;
+    }
+    moved.insert(job_worker, actual);
+    drop(moved);
+    log(&format!("GPU {job_worker} went away; GPU {actual} took over, sending it everything again"));
+    forget_phone_buffers();
+}
 pub(crate) fn forget_phone_buffers() {
     SHADOW.lock().unwrap().clear();
     DEFS_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3560,6 +3590,7 @@ fn send_in_background(list: Vec<Pending>, present_at: Option<usize>, show: Optio
                     log(&format!("job {seq}: reply after {:.0} ms ({detail})", t0.elapsed().as_secs_f64() * 1000.0));
                 }
                 if let Ok((reply, _)) = &result {
+                    note_reply_worker(job_worker, reply);
                     report_shader_errors(reply);
                 }
                 let frame = match result {
@@ -3687,6 +3718,7 @@ pub(crate) unsafe fn flush(present: Option<(u64, u64)>) -> Result<Option<Frame>,
             }
             Err(e) => return Err(e),
         };
+        note_reply_worker(p.worker, &reply);
         report_shader_errors(&reply);
         if std::env::var_os("PHONEGPU_ICD_LOG").is_some() {
             log(&format!(
@@ -3741,7 +3773,7 @@ pub(crate) unsafe fn flush(present: Option<(u64, u64)>) -> Result<Option<Frame>,
 }
 
 unsafe extern "system" fn queue_submit(queue: vk::Queue, n: u32, submits: *const vk::SubmitInfo<'_>, fence: vk::Fence) -> vk::Result {
-    let worker_id = frame_worker(obj::<Queue>(queue.as_raw()).worker_id);
+    let worker_id = frame_worker(live_worker(obj::<Queue>(queue.as_raw()).worker_id));
     for s in std::slice::from_raw_parts(submits, n as usize) {
         if s.command_buffer_count == 0 {
             continue;

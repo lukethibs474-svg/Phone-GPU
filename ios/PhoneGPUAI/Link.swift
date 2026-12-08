@@ -170,6 +170,8 @@ final class Link: NSObject, ObservableObject, URLSessionWebSocketDelegate {
             send(["type": "pong", "t": m["t"] ?? 0])
         case "welcome":
             workerId = m["id"] as? Int
+        case "gameStats":
+            if let st = m["stats"] as? [String: Any] { GameStatus.shared.update(st) }
         case "aiLoad", "aiDownload", "aiCatalog", "aiDelete", "chat", "aiStop", "aiUnload":
             AIService.shared.handle(m)
         default:

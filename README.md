@@ -128,7 +128,7 @@ the stand-in).
 | `PHONEGPU_CODEC` | `jpeg` (default) or `raw` frames from the phone |
 | `PHONEGPU_JPEG_QUALITY` | 0.1–1.0, default 0.75 |
 | `PHONEGPU_DUAL_GPU` | `1` = dual-GPU mode: frames are shared between the phone and a worker page on the laptop's own GPU (the app's "Launch in Dual GPU mode" button sets this and opens that page). Experimental: effects that reuse the previous frame can flicker |
-| `PHONEGPU_STREAM_HEIGHT` | frames come back at most this many lines tall, scaled on the phone (default 720; `0` = the game's own resolution) |
+| `PHONEGPU_STREAM_HEIGHT` | caps how many lines tall frames come back, scaled on the phone (default: the game's own resolution; e.g. `720` saves cable bandwidth) |
 | `PHONEGPU_GS_PASSTHROUGH=1` | Draw geometry-shader pipelines without the geometry stage |
 | `PHONEGPU_LZ4` | the driver packs each whole job (commands and data) with LZ4 before it leaves the game, so the app passes it straight on (default on; `0` = the app compresses them instead) |
 | `PHONEGPU_PACING` | frames that come back in a burst are spread out to the recent average pace, holding none back more than 40 ms (default on; `0` = show each frame as soon as it arrives) |

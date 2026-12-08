@@ -50,6 +50,7 @@ struct ContentView: View {
                     if let m = games.message {
                         Text(m).font(.footnote).foregroundStyle(.orange).padding(6)
                     }
+                    StatsBar()
                 }
                 if tab == 1 {
                     AIPanel().background(Color(uiColor: .systemGroupedBackground))

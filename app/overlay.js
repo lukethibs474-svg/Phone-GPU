@@ -112,8 +112,10 @@ export class GameOverlay {
     this.win.webContents.send('overlay', {
       game: this.game && { name: this.game.name, title: this.game.title, gpu: this.game.gpu, gpuTotal: this.game.gpuTotal },
       ...this.phoneSummary(),
-      fps: this.fpsMeter.fps(),
-      fpsState: this.fpsMeter.state,
+      // Frames that came back from the phone (exact, needs no permission); PresentMon otherwise.
+      ...(this.daemon.gameStats?.active
+        ? { fps: Math.round(this.daemon.gameStats.fps), fpsState: 'ok' }
+        : { fps: this.fpsMeter.fps(), fpsState: this.fpsMeter.state }),
     });
   }
 }

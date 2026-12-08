@@ -3313,10 +3313,10 @@ unsafe fn attach_present(p: &mut Pending, image: u64) {
     }
     let (codec, quality) = frame_codec();
     let bgra = matches!(im.format, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB);
-    // Frames travel at no more than PHONEGPU_STREAM_HEIGHT lines (default 720; 0 = the game's own
-    // size): the phone scales on its GPU, and encoding, the cable and decoding all get cheaper.
+    // Frames come back at the game's own size. PHONEGPU_STREAM_HEIGHT=<lines> (e.g. 720) caps
+    // them: the phone then scales on its GPU, and encoding, the cable and decoding get cheaper.
     let (w, h) = (im.extent.width, im.extent.height);
-    let cap = std::env::var("PHONEGPU_STREAM_HEIGHT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(720);
+    let cap = std::env::var("PHONEGPU_STREAM_HEIGHT").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     let (ow, oh) = if cap > 0 && h > cap { (((w as u64 * cap as u64 / h as u64) as u32 + 1) & !1, cap) } else { (w, h) };
     p.job["present"] = json!({ "image": id, "width": w, "height": h, "outWidth": ow, "outHeight": oh, "bgra": bgra, "codec": codec, "quality": quality });
 }

@@ -92,6 +92,10 @@ export class PhoneGpuDaemon extends EventEmitter {
     this.inflight = new Map();
     this.nextWorkerId = 1;
     this.nextJobId = 1;
+    this.frameTimes = []; // when each game frame came back from the phone (last few seconds)
+    this.frameSize = null;
+    this.gameStats = null; // live numbers for the game: see statsTick()
+    this.statsPrev = new Map(); // worker id -> { t, gpuMs, bytesFromPhone }
     this.aiReqs = new Map(); // AI request id -> { worker, onEvent, resolve, reject }
     this.nextAiId = 1;
     this.customModels = []; // imported models: { id, label, gb, record, folder? } (the app keeps the list)
@@ -155,6 +159,7 @@ export class PhoneGpuDaemon extends EventEmitter {
     this.running = true;
 
     this.timers.push(setInterval(() => this.tick(), 2000));
+    this.timers.push(setInterval(() => this.statsTick(), 1000));
     this.timers.push(setInterval(() => this.refreshCerts(), 5000));
     this.log('PhoneGPU is on');
     this.changed();
@@ -218,7 +223,44 @@ export class PhoneGpuDaemon extends EventEmitter {
       })),
       aiEngine: this.aiEngine(),
       gameActive: Date.now() - (this.lastRenderAt || 0) < 4000,
+      game: this.gameStats,
     };
+  }
+
+  /** Once a second: the game's frame rate (frames that actually came back from the phone and
+   *  were shown), its resolution, and how busy the phone's GPU is. Shown in the overlay and sent
+   *  to the iPhone app for its stats bar. */
+  statsTick() {
+    const now = Date.now();
+    while (this.frameTimes.length && now - this.frameTimes[0] > 2000) this.frameTimes.shift();
+    const active = now - (this.lastRenderAt || 0) < 4000;
+    let gpuBusy = null, downMBps = 0, ping = null;
+    for (const w of this.workers.values()) {
+      if (!w.ready || w.native) continue;
+      const prev = this.statsPrev.get(w.id);
+      const cur = { t: now, gpuMs: w.stats.gpuMs, bytes: w.stats.bytesFromPhone + w.stats.bytesToPhone };
+      this.statsPrev.set(w.id, cur);
+      if (!prev) continue;
+      const dt = cur.t - prev.t;
+      const busy = Math.min(100, Math.max(0, (cur.gpuMs - prev.gpuMs) / dt * 100));
+      gpuBusy = Math.max(gpuBusy ?? 0, busy);
+      downMBps += (cur.bytes - prev.bytes) / dt / 1000;
+      if (w.stats.rttMs != null) ping = ping == null ? w.stats.rttMs : Math.min(ping, w.stats.rttMs);
+    }
+    for (const id of this.statsPrev.keys()) if (!this.workers.has(id)) this.statsPrev.delete(id);
+    // Frames per second over the last 2 seconds (or since the first frame, if sooner).
+    const n = this.frameTimes.length;
+    const span = n > 1 ? Math.max(now - this.frameTimes[0], 1000) : 2000;
+    this.gameStats = {
+      active,
+      fps: active ? Math.round(n / (span / 1000) * 10) / 10 : 0,
+      width: this.frameSize?.[0] ?? null, height: this.frameSize?.[1] ?? null,
+      gpuBusy: gpuBusy == null ? null : Math.round(gpuBusy),
+      linkMBps: Math.round(downMBps * 10) / 10,
+      pingMs: ping,
+    };
+    const text = JSON.stringify({ type: 'gameStats', stats: this.gameStats });
+    for (const w of this.workers.values()) if (w.ready && w.native) w.ws.sendText(text);
   }
 
   // ---------------------------------------------------------------- workers & jobs
@@ -278,6 +320,11 @@ export class PhoneGpuDaemon extends EventEmitter {
       w.stats.jobs++;
       if (!msg.header.ok) w.stats.errors++;
       if (typeof msg.header.gpuMs === 'number') { w.stats.gpuMs += msg.header.gpuMs; w.stats.lastGpuMs = msg.header.gpuMs; }
+      // A finished frame for the game's window: counted for the live frame rate.
+      if (msg.header.presentWidth) {
+        this.frameTimes.push(Date.now());
+        this.frameSize = [msg.header.presentWidth, msg.header.presentHeight];
+      }
       msg.header.timing = {
         queueMs: job.sentAt - job.createdAt, phoneRoundTripMs: Date.now() - job.sentAt,
         bytesToPhone: job.bytes, bytesFromPhone: buf.byteLength, worker: w.id,

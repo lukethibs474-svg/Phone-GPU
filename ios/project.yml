@@ -22,7 +22,7 @@ targets:
     info:
       path: PhoneGPUAI/Info.plist
       properties:
-        CFBundleDisplayName: PhoneGPU AI
+        CFBundleDisplayName: PhoneGPU
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

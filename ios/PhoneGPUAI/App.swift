@@ -24,6 +24,44 @@ struct PhoneGPUAIApp: App {
 
 struct ContentView: View {
     @ObservedObject private var link = Link.shared
+    @ObservedObject private var games = GameStatus.shared
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("Games").tag(0)
+                Text("AI").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            // The game page stays on screen underneath the AI tab: iOS slows down web pages
+            // it thinks are hidden.
+            ZStack {
+                VStack(spacing: 0) {
+                    if link.host.isEmpty {
+                        Spacer()
+                        Text(link.status).font(.subheadline).foregroundStyle(.secondary).padding()
+                        Spacer()
+                    } else {
+                        GameView(host: link.host)
+                    }
+                    if let m = games.message {
+                        Text(m).font(.footnote).foregroundStyle(.orange).padding(6)
+                    }
+                }
+                if tab == 1 {
+                    AIPanel().background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
+        }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+    }
+}
+
+struct AIPanel: View {
+    @ObservedObject private var link = Link.shared
     @ObservedObject private var ai = AIService.shared
     @State private var typedHost = ""
 
@@ -74,7 +112,8 @@ struct ContentView: View {
                 } header: { Text("AI model") }
 
                 Section {
-                    Text("Keep this app open while you use the AI: iOS pauses apps in the background. The screen stays on while it works.")
+                    Text("Keep this app open while you play or use the AI: iOS pauses apps in the background. The screen stays on.")
+                    Text("Games run on the Games tab, which starts by itself. If iOS ends it for using too much memory, the app restarts it straight away.")
                     Text("Over the USB cable (Personal Hotspot on) is fastest. Downloads continue where they stopped if anything drops out.")
                 } header: { Text("Tips") }
                     .font(.footnote)

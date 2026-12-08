@@ -236,3 +236,19 @@ launcher/    run-on-phone.ps1, behind "Run on Phone.bat" and "Restore Game Files
 ```
 
 Tests: `cd python` then `python -m unittest discover tests`.
+
+## The PhoneGPU AI iPhone app
+
+Safari closes a page that uses too much memory, which limits AI models in the browser. The
+`ios/` folder is a real iPhone app (Swift + llama.cpp, GGUF models) that may use far more memory.
+
+- **Build:** GitHub's Macs build it on every push that touches `ios/`
+  (`.github/workflows/ios-app.yml`) and publish the unsigned `PhoneGPUAI.ipa` on the
+  `ios-build` branch. No Mac needed here.
+- **Install:** plug the iPhone in and press *Install the iPhone app* in the AI chat tab. It fetches
+  the build and opens a window where Impactor's `plumesign` (tools\impactor, MIT,
+  github.com/claration/impactor) signs it with your Apple ID and installs it over USB. With a free
+  Apple ID the app works for 7 days; press the button again to renew.
+- **First run on the iPhone:** turn on Developer Mode (Settings > Privacy & Security), trust your
+  Apple ID under Settings > General > VPN & Device Management, open *PhoneGPU AI* and allow local
+  network access. It finds the laptop by itself; AI requests then go to the app instead of Safari.

@@ -115,7 +115,9 @@ pub fn connected_phones() -> Vec<PhoneInfo> {
     let Ok(status) = serde_json::from_str::<Value>(&body) else { return vec![] };
     let mut out = vec![];
     for w in status["workers"].as_array().into_iter().flatten() {
-        if w["ready"] != Value::Bool(true) {
+        // The PhoneGPU iPhone app's own link does AI only (it has no WebGPU to draw with); only
+        // its game page, which connects separately, is a GPU.
+        if w["ready"] != Value::Bool(true) || w["native"] == Value::Bool(true) {
             continue;
         }
         let info = &w["info"];

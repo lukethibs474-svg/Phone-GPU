@@ -18,12 +18,15 @@ $('power').addEventListener('change', async e => {
 
 function render(s) {
   if (!busyToggle) $('power').checked = s.running;
-  const phones = s.workers.filter(w => w.ready);
+  // The iPhone app's own link does AI only: it is not a GPU (its game page is).
+  const phones = s.workers.filter(w => w.ready && !w.native);
+  const appLinked = s.workers.some(w => w.ready && w.native);
   const cable = s.urls[0]?.usbHotspot;
 
   $('headline').textContent = busyToggle ? $('headline').textContent
     : !s.running ? 'Off'
     : phones.length ? `${phones.length} phone GPU${phones.length > 1 ? 's' : ''} live`
+    : appLinked ? 'On · iPhone app connected (AI); its Games tab adds the GPU'
     : 'On · waiting for your phone';
 
   $('off-card').hidden = s.running;
@@ -31,7 +34,7 @@ function render(s) {
   $('error').textContent = s.error || '';
 
   // Hide the QR code once a phone is connected; it comes back if the phone leaves.
-  const showQr = s.running && !phones.length;
+  const showQr = s.running && !phones.length && !appLinked;
   $('qr-card').hidden = !showQr;
   if (showQr) {
     if (s.qr) {

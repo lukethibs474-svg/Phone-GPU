@@ -97,7 +97,7 @@ export class GameOverlay {
 
   phoneSummary() {
     const s = this.daemon.status();
-    const phones = s.workers.filter(w => w.ready).map(w => {
+    const phones = s.workers.filter(w => w.ready && !w.native).map(w => {
       const prev = this.prevGpuMs.get(w.id);
       const now = { t: Date.now(), gpuMs: w.stats.gpuMs };
       this.prevGpuMs.set(w.id, now);

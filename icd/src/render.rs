@@ -1521,9 +1521,10 @@ unsafe extern "system" fn create_graphics_pipelines(
             merge_bindings(&mut bindings, &b.bindings);
             topo = b.topology;
             vertex_buffers = json!([]);
-            vs = (b.pass_flip, "pgxvs".to_string());
+            // (the pass-through vertex stage must agree with the fragment stage's interpolation too)
+            vs = (match_interpolation(&b.pass_flip, &fs_interp), "pgxvs".to_string());
             vs_src = None;
-            let _ = noflip.set(Some(b.pass_noflip));
+            let _ = noflip.set(Some(match_interpolation(&b.pass_noflip, &fs_interp)));
             (b.vsc, b.gsc, b.meta)
         });
         *out.add(n) = vk::Pipeline::from_raw(boxed(Pipeline {

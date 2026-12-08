@@ -637,6 +637,17 @@ const chans32 = f => { const m = /^(r|rg|rgba)32(uint|sint|float)$/.exec(f || ''
 const reinterpreted = (t, en) => !!t && t.dimension === '2d' && !!en.format && (
   (/int$/.test(t.format) && !/int$/.test(en.format)) ||
   (/32float$/.test(t.format) && /32(u|s)int$/.test(en.format) && chans32(t.format) === chans32(en.format)));
+// Integer textures seen read as float without a view format, and the float twin they are read as.
+const intAsFloat = new Set();
+const floatTwin = f => /^(r|rg|rgba)32(uint|sint)$/.test(f || '') ? f.replace(/(u|s)int$/, 'float') : null;
+// Gives such an entry its float view format (true if it changed).
+function fixEn(en) {
+  if (en.kind !== 'texture' || en.format || !intAsFloat.has(en.image)) return false;
+  const f = floatTwin(imageTextures.get(en.image)?.format);
+  if (!f) return false;
+  en.format = f;
+  return true;
+}
 const needsCopy = (t, en) => (!!en.swizzle && swizzleable(t)) || reinterpreted(t, en);
 function swizzleTarget(f) {
   if (f.endsWith('-srgb')) return 'rgba8unorm-srgb';
@@ -644,6 +655,31 @@ function swizzleTarget(f) {
   if (/32float$/.test(f) && device.features.has('float32-filterable')) return 'rgba32float';
   return 'rgba16float';
 }
+// Gives the vertex shader's output at `loc` the same @interpolate(...) as the fragment shader's
+// input there (or none). Only outputs change: the @vertex function's own parameters are inputs.
+function interpAt(src, loc, skip) {
+  const re = new RegExp(String.raw`@location\(\s*${loc}\s*\)\s*(@interpolate\([^)]*\)\s*)?`, 'g');
+  const hits = [];
+  for (let m; (m = re.exec(src));) if (!skip || !skip(m.index)) hits.push(m);
+  return hits;
+}
+function copyInterpolation(vs, fs, loc) {
+  const fsHit = interpAt(fs, loc)[0];
+  const want = fsHit && fsHit[1] ? fsHit[1].trim() : '';
+  const v = vs.indexOf('@vertex'), sigEnd = v >= 0 ? vs.indexOf('{', v) : -1;
+  const inSig = i => v >= 0 && i > v && i < sigEnd;
+  let out = vs;
+  for (const m of interpAt(vs, loc, inSig).reverse()) {
+    const repl = `@location(${loc}) ` + (want ? want + ' ' : '');
+    out = out.slice(0, m.index) + repl + out.slice(m.index + m[0].length);
+  }
+  return out;
+}
+let interpNoted = false;
+function noteInterpFixed() {
+  if (!interpNoted) { interpNoted = true; log('fixed a shader pair that disagreed on interpolation; its draws now show'); }
+}
+
 function getSwizzleBlit(sw, fmt, src = 'float', bits = false) {
   const key = sw + fmt + src + bits;
   let b = swizzleBlits.get(key);
@@ -907,7 +943,34 @@ async function runRender(h, bufs = {}, release = () => {}) {
             primitive: { topology: p.topology, cullMode: p.cull, frontFace: p.frontFace },
           });
           } catch (e) {
-            log(`a pipeline could not be built here, its draws are skipped: ${String(e.message || e).split('\n')[0]}`);
+            // The vertex and fragment stages disagree on how a value is interpolated (D3D and
+            // Vulkan allow it, WebGPU doesn't): give the vertex output the fragment's attribute,
+            // as WebGPU names them one location at a time, and try again.
+            let err = e, vsSrc = wgslOf.get(p.vs.shader);
+            const fsSrc = p.fs ? wgslOf.get(p.fs.shader) : null;
+            for (let tries = 0; tries < 12 && vsSrc && fsSrc; tries++) {
+              const m = /(?:interpolation|sampling)[^(]*\(\w+\) of the vertex output at location (\d+)/i.exec(String(err.message || err));
+              if (!m) break;
+              const fixed = copyInterpolation(vsSrc, fsSrc, Number(m[1]));
+              if (fixed === vsSrc) break;
+              vsSrc = fixed;
+              try {
+                const st = p.depth && p.depth.stencil;
+                const pipe = await device.createRenderPipelineAsync({
+                  layout: lay ? lay.pipelineLayout : 'auto',
+                  vertex: { module: device.createShaderModule({ code: vsSrc }), entryPoint: p.vs.entry, buffers: p.vertexBuffers || [] },
+                  fragment: { module: modules.get(p.fs.shader), entryPoint: p.fs.entry, targets: p.targets.map(t => (t ? {
+                    format: realFormat(t.format), writeMask: t.mask ?? 0xF, ...(t.blend ? { blend: t.blend } : {}),
+                  } : null)) },
+                  ...(p.depth ? { depthStencil: { format: p.depth.format, depthWriteEnabled: p.depth.write, depthCompare: p.depth.compare,
+                    ...(st ? { stencilFront: st.front, stencilBack: st.back, stencilReadMask: st.readMask, stencilWriteMask: st.writeMask } : {}) } } : {}),
+                  primitive: { topology: p.topology, cullMode: p.cull, frontFace: p.frontFace },
+                });
+                noteInterpFixed();
+                return pipe;
+              } catch (e2) { err = e2; }
+            }
+            log(`a pipeline could not be built here, its draws are skipped: ${String(err.message || err).split('\n')[0]}`);
             return null;
           }
         })();
@@ -1047,6 +1110,14 @@ async function runRender(h, bufs = {}, release = () => {}) {
     const bgl = lay.bgls[set];
     let perBgl = groupCache.get(bgl);
     if (!perBgl) { perBgl = new Map(); groupCache.set(bgl, perBgl); }
+    // A 32-bit integer texture that the shader reads as float, with no view format saying so
+    // (D3D typeless data): read its bits as float through a converted copy, not a blank placeholder.
+    for (const en of entries) {
+      if (en.kind !== 'texture' || en.format) continue;
+      const t = textures.get(en.image), want = lay.types?.textures?.[`${set}:${en.binding}`]?.[1] ?? 'float';
+      if (t && floatTwin(t.format) && /float/.test(want)) intAsFloat.add(en.image);
+      if (fixEn(en)) delete entries.key;
+    }
     const key = entries.key || (entries.key = JSON.stringify(entries));
     if (perBgl.has(key)) return perBgl.get(key);
     const wanted = lay.sets[set] || [];
@@ -1298,7 +1369,7 @@ async function runRender(h, bufs = {}, release = () => {}) {
         for (const en of op.entries) if (en.kind === 'texture' && depthAsFloat.has(en.image)) {
           let s = depthReadsOf.get(cur); if (!s) depthReadsOf.set(cur, s = new Set()); s.add(en.image);
         }
-        for (const en of op.entries) if (en.kind === 'texture' && needsCopy(textures.get(en.image), en)) {
+        for (const en of op.entries) if (en.kind === 'texture' && (fixEn(en), needsCopy(textures.get(en.image), en))) {
           let s = swizzleReadsOf.get(cur); if (!s) swizzleReadsOf.set(cur, s = new Map()); s.set(swizzleKey(en), en);
         }
       }
@@ -1306,7 +1377,7 @@ async function runRender(h, bufs = {}, release = () => {}) {
   }
   const refreshSwizzles = (groups, extra) => {
     const all = new Map(extra || []);
-    for (const g of groups) if (g) for (const en of g.entries) if (en.kind === 'texture' && needsCopy(textures.get(en.image), en)) all.set(swizzleKey(en), en);
+    for (const g of groups) if (g) for (const en of g.entries) if (en.kind === 'texture' && (fixEn(en), needsCopy(textures.get(en.image), en))) all.set(swizzleKey(en), en);
     for (const en of all.values()) refreshSwizzleCopy(enc, en, textures.get(en.image));
   };
   // Generations: what each op wrote (counted after the op ran).

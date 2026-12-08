@@ -45,7 +45,7 @@ if ($accounts -notmatch '@') {
     Write-Host 'If Apple asks for a code, it appears on your iPhone or other Apple devices.'
     Write-Host ''
     $appleId = ''
-    while ($appleId -notmatch '@') { $appleId = (Read-Host 'Apple ID email').Trim() }
+    while ($appleId -notmatch '@') { $appleId = "$(Read-Host 'Apple ID email')".Trim() }
     Write-Host 'Now your Apple ID password (it is not shown while you type):'
     & $Tool account login -u $appleId
     if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Signing in to Apple did not work. Check the Apple ID and password and try again.' }

@@ -1,4 +1,3 @@
-# (build trigger)
 # Builds the PhoneGPU iPhone app on GitHub's Mac (no Mac needed here) and publishes the unsigned
 # .ipa on the ios-build branch. The PhoneGPU Windows app fetches it from there and signs and
 # installs it with your Apple ID over USB.
@@ -25,7 +24,7 @@ jobs:
       - name: Get llama.cpp for iOS
         run: |
           curl -fsSL -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-xcframework.zip"
-          echo "${LLAMA_SHA256}  llama.zip" | shasum -a 256 -c
+          echo "${LLAMA_SHA256}  llama.zip" | shasum -a 256 -c || { echo "::error::llama.cpp download checksum mismatch"; exit 1; }
           unzip -q llama.zip -d llama
           mkdir -p ios/Frameworks
           cp -R "$(find llama -name llama.xcframework -type d | head -1)" ios/Frameworks/
@@ -33,13 +32,13 @@ jobs:
       - name: Make the Xcode project
         run: |
           brew install xcodegen
-          cd ios && xcodegen generate
+          cd ios && xcodegen generate 2>&1 | tee gen.log || { tail -5 gen.log | while IFS= read -r l; do echo "::error::xcodegen: $l"; done; exit 1; }
       - name: Build
         run: |
           cd ios
           xcodebuild -project PhoneGPUAI.xcodeproj -scheme PhoneGPUAI -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1             || { grep -E "error:" build.log | sort -u | head -60; tail -25 build.log; exit 1; }
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1             || { grep -E "error:" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error::$l"; done; tail -25 build.log; exit 1; }
           grep -E "warning:" build.log | grep -v deprecated | sort -u | head -30 || true
       - name: Package
         run: |

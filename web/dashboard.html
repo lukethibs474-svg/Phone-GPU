@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PhoneGPU dashboard</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --panel:#151920; --line:#252b35; --text:#e8ecf1; --dim:#8a94a3; --ok:#3ddc97; --warn:#ffb547; --accent:#6ea8ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", system-ui, sans-serif; padding:28px; max-width:1100px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:15px; margin:28px 0 10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .sub { color:var(--dim); margin:0; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:10px; }
+  .row { display:flex; gap:24px; flex-wrap:wrap; }
+  .kv .k { color:var(--dim); font-size:12px; } .kv .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .name { font-size:16px; font-weight:650; margin-bottom:8px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--ok); box-shadow:0 0 10px var(--ok); }
+  code { background:#0f1318; border:1px solid var(--line); border-radius:6px; padding:2px 6px; font-size:13px; }
+  a { color:var(--accent); }
+  .tag { font-size:11px; background:#1f3a2c; color:var(--ok); border-radius:6px; padding:1px 6px; margin-left:6px; }
+  .empty { color:var(--dim); }
+</style>
+</head>
+<body>
+  <h1>PhoneGPU</h1>
+  <p class="sub">Connected phones and how to connect one.</p>
+
+  <h2>Phones</h2>
+  <div id="workers"><div class="card empty">No phone connected yet.</div></div>
+
+  <h2>Connect a phone</h2>
+  <div id="urls" class="card empty">Looking for network addresses…</div>
+
+  <h2>Use it</h2>
+  <div class="card">
+    <div><code>python -m phonegpu bench</code> &nbsp;measures the link and the phone's GPU against this laptop.</div>
+    <div style="margin-top:6px"><code>python -m phonegpu blur in.png out.png</code> &nbsp;runs an image filter on the phone.</div>
+    <div style="margin-top:6px"><code>python -m phonegpu encode out.h264</code> &nbsp;encodes video with the phone's hardware encoder.</div>
+  </div>
+
+<script>
+const mb = n => (n / 1048576).toFixed(1) + ' MB';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch('/api/status')).json(); } catch { return; }
+
+  const ws = document.getElementById('workers');
+  ws.innerHTML = s.workers.length ? s.workers.map(w => {
+    const a = w.info?.adapter || {};
+    const gpu = [a.vendor, a.architecture, a.description].filter(Boolean).join(' · ') || 'WebGPU device';
+    const ua = w.info?.ua || '';
+    const kind = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : 'Browser';
+    return `<div class="card">
+      <div class="name"><span class="dot"></span>${kind} · worker ${w.id} <span class="sub" style="font-weight:400">${esc(w.remote)}</span></div>
+      <div class="sub" style="margin-bottom:10px">${esc(gpu)} · max buffer ${mb(a.limits?.maxBufferSize || 0)}</div>
+      <div class="row">
+        <div class="kv"><div class="k">Jobs</div><div class="v">${w.stats.jobs}</div></div>
+        <div class="kv"><div class="k">Errors</div><div class="v">${w.stats.errors}</div></div>
+        <div class="kv"><div class="k">Ping</div><div class="v">${w.stats.rttMs ?? '–'} ms</div></div>
+        <div class="kv"><div class="k">Last GPU time</div><div class="v">${w.stats.lastGpuMs == null ? '–' : w.stats.lastGpuMs.toFixed(1) + ' ms'}</div></div>
+        <div class="kv"><div class="k">Sent to phone</div><div class="v">${mb(w.stats.bytesToPhone)}</div></div>
+        <div class="kv"><div class="k">Received</div><div class="v">${mb(w.stats.bytesFromPhone)}</div></div>
+        <div class="kv"><div class="k">Screen kept on</div><div class="v">${w.phoneStats?.wakeLock ? 'yes' : 'no'}</div></div>
+      </div></div>`;
+  }).join('') : '<div class="card empty">No phone connected yet.</div>';
+
+  const u = document.getElementById('urls');
+  u.classList.toggle('empty', !s.urls.length);
+  u.innerHTML = s.urls.length ? `
+    <div style="margin-bottom:10px">Plug in the iPhone, turn on <b>Settings → Personal Hotspot → Allow Others to Join</b>, then on the phone open:</div>
+    ${s.urls.map(x => `<div style="margin:6px 0">${esc(x.interface)}${x.usbHotspot ? '<span class="tag">USB hotspot</span>' : ''}<br>
+      First time: <a href="${esc(x.setup)}">${esc(x.setup)}</a> &nbsp; After setup: <a href="${esc(x.worker)}">${esc(x.worker)}</a></div>`).join('')}
+    <div class="sub" style="margin-top:10px">Testing without a phone? Open <a href="/worker?autostart" target="_blank">the local test worker</a> in a browser that supports WebGPU.</div>`
+    : 'No network yet. Plug in the iPhone and turn on Personal Hotspot.';
+}
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>

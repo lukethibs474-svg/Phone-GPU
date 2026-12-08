@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body { font: 12px/1.4 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color: #e8ecf1; user-select: none; }
+  .panel { margin: 6px; padding: 10px 12px; border-radius: 12px; background: rgba(11, 13, 16, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.10); backdrop-filter: blur(6px); }
+  .top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+  .brand { font-weight: 700; letter-spacing: .02em; font-size: 11px; color: #6ea8ff; text-transform: uppercase; }
+  .hot { font-size: 10px; color: #8a94a3; }
+  .game { font-weight: 650; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row { display: flex; justify-content: space-between; margin-top: 5px; color: #b9c1cc; font-variant-numeric: tabular-nums; }
+  .row b { color: #e8ecf1; font-weight: 600; }
+  .bar { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.10); margin-top: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: #ffb547; transition: width .4s; }
+  .bar.phone i { background: #3ddc97; }
+  .dim { color: #8a94a3; }
+  .ok { color: #3ddc97; }
+  .warn { color: #ffb547; }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <div class="top"><span class="brand">PhoneGPU</span><span class="hot">Ctrl+Shift+G</span></div>
+    <div class="game" id="game">No game in front yet</div>
+    <div class="row"><span>Laptop GPU (this game)</span><b id="lgpu">–</b></div>
+    <div class="bar"><i id="lbar"></i></div>
+    <div class="row"><span id="pname">Phone GPU</span><b id="pstate" class="dim">off</b></div>
+    <div class="bar phone"><i id="pbar"></i></div>
+    <div class="row"><span>FPS</span><b id="fps" class="dim">not set up</b></div>
+  </div>
+<script src="overlay-ui.js"></script>
+</body>
+</html>

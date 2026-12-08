@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PhoneGPU</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0d10; --panel:#151920; --line:#252b35; --text:#e8ecf1; --dim:#8a94a3; --accent:#6ea8ff; --ok:#3ddc97; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: max(22px, env(safe-area-inset-top)) 18px 32px; }
+  h1 { font-size:24px; margin:0 0 6px; letter-spacing:-.01em; }
+  p { color:var(--dim); margin:0 0 18px; }
+  ol { padding:0; margin:0; list-style:none; counter-reset:s; }
+  li { counter-increment:s; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 14px 14px 52px; margin-bottom:10px; position:relative; }
+  li::before { content:counter(s); position:absolute; left:14px; top:13px; width:26px; height:26px; border-radius:50%;
+    background:var(--accent); color:#06101f; font-weight:700; display:grid; place-items:center; font-size:14px; }
+  .path { color:var(--text); font-weight:600; }
+  .btn { display:block; width:100%; box-sizing:border-box; text-align:center; margin-top:10px; padding:15px; border-radius:14px; border:0;
+    background:var(--accent); color:#06101f; font:650 17px -apple-system, sans-serif; text-decoration:none; }
+  .btn.big { background:var(--ok); padding:20px; font-size:19px; margin-top:20px; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  small { color:var(--dim); }
+  [hidden] { display:none !important; }
+  .check { color:var(--dim); text-align:center; margin-top:40px; }
+</style>
+</head>
+<body>
+  <div id="checking" class="check">Checking this iPhone…</div>
+
+  <!-- Phone already trusts the laptop: one tap to go. -->
+  <section id="ready" hidden>
+    <h1>Ready</h1>
+    <p>This iPhone can lend its GPU to the laptop. On the next page, tap <b>Start</b> and keep Safari open with the screen on.</p>
+    <a class="btn big" id="go" href="#">Become a GPU</a>
+  </section>
+
+  <!-- First time: the phone has to trust the laptop's certificate. -->
+  <section id="setup" hidden>
+    <h1>One-time setup</h1>
+    <p>Safari only lets web pages use the GPU over a secure connection, so this iPhone needs to trust the laptop first. Nothing is installed except a certificate.</p>
+    <ol>
+      <li>Download the laptop's certificate. Tap <b>Allow</b> when Safari asks.
+        <a class="btn" href="/ca.crt">Download certificate</a></li>
+      <li>Open <span class="path">Settings → General → VPN &amp; Device Management</span>, tap <b>PhoneGPU Local CA</b>, then <b>Install</b>.</li>
+      <li>Open <span class="path">Settings → General → About → Certificate Trust Settings</span> and turn on <b>PhoneGPU Local CA</b>.</li>
+      <li>Come back to Safari and tap below.
+        <button class="btn ghost" id="recheck">I've done this, check again</button></li>
+    </ol>
+    <p style="margin-top:18px"><small>The certificate only vouches for your laptop. You can remove it anytime in VPN &amp; Device Management.</small></p>
+  </section>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let httpsBase = null;
+
+  async function check() {
+    $('checking').hidden = false; $('ready').hidden = true; $('setup').hidden = true;
+    try {
+      if (!httpsBase) {
+        const { httpsPort } = await (await fetch('/api/urls', { cache: 'no-store' })).json();
+        httpsBase = `https://${location.hostname}:${httpsPort}`;
+        $('go').href = httpsBase + '/';
+      }
+      // Only succeeds if Safari trusts the laptop's certificate.
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      const r = await fetch(httpsBase + '/trust', { cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(t);
+      if (!r.ok) throw new Error('not trusted');
+      $('ready').hidden = false;
+    } catch {
+      $('setup').hidden = false;
+    } finally {
+      $('checking').hidden = true;
+    }
+  }
+
+  $('recheck').addEventListener('click', check);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('setup').hidden) check(); });
+  check();
+</script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "phonegpu",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Use an iPhone's GPU from a Windows laptop over USB, through Safari and WebGPU",
+  "main": "app/main.js",
+  "scripts": {
+    "app": "electron .",
+    "start": "node phonegpud/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

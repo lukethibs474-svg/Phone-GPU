@@ -1,0 +1,66 @@
+# Builds the PhoneGPU iPhone app on GitHub's Mac (no Mac needed here) and publishes the unsigned
+# .ipa on the ios-build branch. The PhoneGPU Windows app fetches it from there and signs and
+# installs it with your Apple ID over USB.
+name: iPhone app
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios-app.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ios-app
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      LLAMA_TAG: b12620
+      LLAMA_SHA256: 13831f866aaa33ac768b9c6e1adea34b04eac96964a14c4097e1d243732efd24
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get llama.cpp for iOS
+        run: |
+          curl -fsSL -o llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-xcframework.zip"
+          echo "${LLAMA_SHA256}  llama.zip" | shasum -a 256 -c
+          unzip -q llama.zip -d llama
+          mkdir -p ios/Frameworks
+          cp -R "$(find llama -name llama.xcframework -type d | head -1)" ios/Frameworks/
+          ls ios/Frameworks/llama.xcframework
+      - name: Make the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build
+        run: |
+          cd ios
+          xcodebuild -project PhoneGPUAI.xcodeproj -scheme PhoneGPUAI -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build.log 2>&1             || { grep -E "error:" build.log | sort -u | head -60; tail -25 build.log; exit 1; }
+          grep -E "warning:" build.log | grep -v deprecated | sort -u | head -30 || true
+      - name: Package
+        run: |
+          cd ios
+          APP=build/Build/Products/Release-iphoneos/PhoneGPUAI.app
+          test -d "$APP"
+          # Ad-hoc signature so the entitlements travel with the app; the installer re-signs it.
+          for f in "$APP"/Frameworks/*.framework; do codesign --force --sign - --timestamp=none "$f"; done
+          codesign --force --sign - --timestamp=none --entitlements PhoneGPUAI/PhoneGPUAI.entitlements "$APP"
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry PhoneGPUAI.ipa Payload
+          ls -la PhoneGPUAI.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneGPUAI-ipa
+          path: ios/PhoneGPUAI.ipa
+          retention-days: 7
+      - name: Publish on the ios-build branch
+        run: |
+          mkdir out && cp ios/PhoneGPUAI.ipa out/ && cd out
+          printf '{"commit":"%s","built":"%s"}\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > build.json
+          git init -q -b ios-build
+          git add PhoneGPUAI.ipa build.json
+          git -c user.name="PhoneGPU build" -c user.email="build@phonegpu.invalid" commit -qm "iPhone app for ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ios-build

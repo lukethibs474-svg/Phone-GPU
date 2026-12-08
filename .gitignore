@@ -1,0 +1,16 @@
+# Private keys for the local certificate authority. Never share these.
+certs/
+samples/
+__pycache__/
+*.egg-info/
+node_modules/
+logs/
+tools/dxvk/
+tools/presentmon/
+tools/impactor/
+icd/bin/*.dll
+icd/target/
+ios/Frameworks/
+ios/build/
+ios/*.xcodeproj/
+*.ipa

@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'">
+<title>PhoneGPU</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>PhoneGPU</h1>
+      <div class="sub" id="headline">Off</div>
+    </div>
+    <label class="switch" title="Turn PhoneGPU on or off">
+      <input type="checkbox" id="power">
+      <span class="track"><span class="knob"></span></span>
+    </label>
+  </header>
+
+  <section id="off-card" class="card center">
+    <div class="big-icon">⏻</div>
+    <p>Turn on the switch, then scan the QR code with your iPhone's camera.</p>
+    <p class="error" id="error" hidden></p>
+  </section>
+
+  <section id="qr-card" class="card center" hidden>
+    <img id="qr" alt="QR code for your iPhone">
+    <div class="qr-label">Scan with your iPhone camera</div>
+    <div class="link" id="link-kind"></div>
+    <div class="dim mono" id="qr-url"></div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="phone">Phone</button>
+    <button role="tab" data-tab="games">Games</button>
+    <button role="tab" data-tab="chat">AI chat</button>
+    <button role="tab" data-tab="video">Video</button>
+    <button role="tab" data-tab="speed">Speed test</button>
+  </nav>
+
+  <div class="busy-note" id="game-busy" hidden>A game is using the phone right now, so this will run slower.</div>
+  <div class="busy-note" id="need-phone" hidden>Connect your iPhone first: turn on the switch and open the page from the QR code.</div>
+
+  <!-- ============================== Phone -->
+  <section class="pane" id="pane-phone">
+    <section id="cable-hint" class="hint" hidden>
+      <b>Your iPhone is reaching this laptop through the Wi-Fi router, which is too slow for games</b>
+      (every frame's data goes laptop → router → phone). Use a direct link instead:
+      <ol>
+        <li><b>USB cable (best):</b> install <i>Apple Devices</i> from the Microsoft Store (it adds the iPhone
+          network driver), plug the iPhone in, then turn on Settings → Personal Hotspot → Allow Others to Join.</li>
+        <li><b>No install:</b> turn on Personal Hotspot and join the iPhone's hotspot from this laptop's Wi-Fi menu.</li>
+      </ol>
+      Then reopen the phone page from the new QR code. AI chat and video work fine over Wi-Fi.
+    </section>
+    <section id="gpus"></section>
+    <details>
+      <summary>Activity</summary>
+      <pre id="log"></pre>
+    </details>
+  </section>
+
+  <!-- ============================== Games -->
+  <section class="pane" id="pane-games" hidden>
+    <button id="overlay-btn" class="overlay-btn" title="Show PhoneGPU stats over your game (Ctrl+Shift+G)">
+      <span class="ico">🎮</span>
+      <span class="txt"><b>Game overlay</b><span class="dim" id="overlay-sub">Off · Ctrl+Shift+G</span></span>
+      <span class="pill" id="overlay-pill">OFF</span>
+    </button>
+    <section class="card game">
+      <div class="game-title">Run a game on the iPhone</div>
+      <div class="dim mono" id="game-path">No game chosen</div>
+      <div class="game-row">
+        <button id="game-pick" class="btn">Choose game…</button>
+        <button id="game-run" class="btn primary" disabled>Launch on iPhone</button>
+      </div>
+      <div class="game-row">
+        <button id="game-run-dual" class="btn" disabled title="Frames are shared between the iPhone and this laptop's own GPU">Launch in Dual GPU mode (iPhone + laptop)</button>
+      </div>
+      <p class="error" id="game-msg" hidden></p>
+      <p class="small dim">Experimental: the game runs on this laptop and sends its drawing to the phone, so it needs a fast
+        cable link and runs at low frame rates.</p>
+      <p class="small dim"><b>Dual GPU mode</b> (separate, experimental): the iPhone and this laptop's GPU take turns
+        drawing frames, so more frames come out. Effects that blend in the previous frame (motion blur, smoothing) can
+        flicker in this mode.</p>
+    </section>
+  </section>
+
+  <!-- ============================== AI chat -->
+  <section class="pane" id="pane-chat" hidden>
+    <section class="card">
+      <div class="game-title">PhoneGPU AI app for the iPhone</div>
+      <div class="small dim">Runs models as a real app instead of in Safari: it may use far more memory, so big models
+        load without the page resetting, and it can run GGUF models up to about 8B. Plug the iPhone in, then press Install.
+        Free with your Apple ID (you sign in to Apple in the install window); renew it every 7 days with the same button.</div>
+      <div class="row cc-row"><button id="app-install" class="btn primary">Install the iPhone app</button></div>
+      <div class="small" id="app-msg"></div>
+    </section>
+
+    <section class="card">
+      <div class="row between ai-head">
+        <div class="game-title" id="ai-title">Models on your iPhone</div>
+        <button id="ai-import-toggle" class="btn narrow">+ Import a model</button>
+      </div>
+      <div id="ai-list" class="ai-list"></div>
+      <div class="ai-status dim" id="ai-status">No model loaded.</div>
+      <div class="bar" id="ai-bar" hidden><span></span></div>
+      <div id="ai-op-row" class="small" hidden><button id="ai-stop" class="linkbtn">Stop download (finished parts are kept)</button></div>
+
+      <div id="ai-import" class="ai-import" hidden>
+        <div class="imp-block" id="imp-catalog-block">
+          <div class="imp-title">From WebLLM's catalog</div>
+          <div class="row">
+            <select id="imp-catalog" class="sel"><option value="">Connect the phone to see the list…</option></select>
+            <button id="imp-catalog-add" class="btn narrow">Add</button>
+          </div>
+        </div>
+        <div class="imp-block">
+          <div class="imp-title">From a link</div>
+          <input id="imp-url" class="inp" placeholder="https://huggingface.co/mlc-ai/Phi-3.5-mini-instruct-q4f16_1-MLC">
+          <input id="imp-lib" class="inp" placeholder="WebGPU library .wasm link (only for models not in WebLLM's list)">
+          <div class="small dim" id="imp-link-hint"></div>
+          <div class="row"><button id="imp-link-add" class="btn narrow">Add</button></div>
+        </div>
+        <div class="imp-block">
+          <div class="imp-title">From this laptop</div>
+          <div class="small dim" id="imp-local-hint">A model converted for WebLLM (MLC format). The phone downloads it from this laptop, over the cable,
+            with no internet needed. GGUF files need the iPhone app.</div>
+          <div class="row"><button id="imp-folder" class="btn narrow">Choose folder…</button>
+            <button id="imp-gguf" class="btn narrow" hidden>Choose .gguf file…</button></div>
+        </div>
+        <div class="error small" id="imp-error" hidden></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="game-title">Use it from Claude Code</div>
+      <div class="small dim">As a tool: Claude Code can hand small jobs to the phone's model (tools <span class="mono">phone_ai_ask</span>,
+        <span class="mono">phone_ai_status</span>).</div>
+      <div class="row cc-row"><button id="cc-mcp" class="btn">Add to Claude Code as a tool</button></div>
+      <div class="mono cmd" id="cc-mcp-cmd"></div>
+      <div class="small dim">As Claude Code's model: runs Claude Code itself on the phone. The phone's models are small, so it
+        can chat but can't edit files or run commands.</div>
+      <div class="row cc-row"><button id="cc-open" class="btn">Open Claude Code on the phone model</button></div>
+      <div class="mono cmd" id="cc-env"></div>
+      <div class="small" id="cc-msg"></div>
+    </section>
+    <section class="chat" id="chat-log">
+      <div class="chat-empty dim" id="chat-empty">Ask anything. The model runs on your iPhone's GPU, not on the internet.
+        The first load downloads the model to the phone once (the phone needs internet for that).</div>
+    </section>
+    <div class="composer">
+      <textarea id="chat-input" rows="2" placeholder="Message the iPhone…"></textarea>
+      <div class="composer-btns">
+        <button id="chat-send" class="btn primary">Send</button>
+        <button id="chat-stop" class="btn" hidden>Stop</button>
+      </div>
+    </div>
+    <div class="row small dim between">
+      <button id="chat-new" class="linkbtn">New chat</button>
+      <span>Other apps can use it at <span class="mono">http://127.0.0.1:8765/v1</span> (OpenAI-compatible)</span>
+    </div>
+  </section>
+
+  <!-- ============================== Video -->
+  <section class="pane" id="pane-video" hidden>
+    <section class="card">
+      <div class="game-title">Convert a video with the iPhone's hardware encoder</div>
+      <div class="dim mono" id="video-path">No video chosen</div>
+      <div class="dim small" id="video-info"></div>
+      <div class="game-row"><button id="video-pick" class="btn">Choose video…</button></div>
+      <div class="opts">
+        <label>Format
+          <select id="video-codec" class="sel">
+            <option value="avc">H.264 (plays everywhere)</option>
+            <option value="hevc">HEVC / H.265 (smaller files)</option>
+          </select>
+        </label>
+        <label>Size
+          <select id="video-size" class="sel">
+            <option value="0">Keep original</option>
+            <option value="2160">4K (2160p)</option>
+            <option value="1440">1440p</option>
+            <option value="1080">1080p</option>
+            <option value="720">720p</option>
+            <option value="480">480p</option>
+          </select>
+        </label>
+        <label>Quality
+          <select id="video-quality" class="sel">
+            <option value="high">High</option>
+            <option value="balanced" selected>Balanced</option>
+            <option value="small">Small file</option>
+          </select>
+        </label>
+      </div>
+      <div class="game-row">
+        <button id="video-start" class="btn primary" disabled>Convert on iPhone</button>
+        <button id="video-cancel" class="btn" hidden>Cancel</button>
+      </div>
+      <div class="bar" id="video-bar" hidden><span></span></div>
+      <div class="small dim" id="video-status"></div>
+      <div class="row" id="video-done" hidden>
+        <span class="ok-text" id="video-result"></span>
+        <button id="video-show" class="btn narrow">Show file</button>
+      </div>
+      <p class="error" id="video-error" hidden></p>
+      <p class="small dim">Reads MP4 / MOV files with H.264 or HEVC video. The sound is copied over unchanged.</p>
+    </section>
+  </section>
+
+  <!-- ============================== Speed test -->
+  <section class="pane" id="pane-speed" hidden>
+    <section class="card">
+      <div class="game-title">How fast is your iPhone link and GPU?</div>
+      <button id="speed-run" class="btn primary wide">Run speed test</button>
+      <div class="small dim" id="speed-status"></div>
+      <div class="results" id="speed-results" hidden>
+        <div><span class="k">Ping</span><span class="v" id="sp-ping">–</span></div>
+        <div><span class="k">Laptop → phone</span><span class="v" id="sp-up">–</span></div>
+        <div><span class="k">Phone → laptop</span><span class="v" id="sp-down">–</span></div>
+        <div><span class="k">Connection</span><span class="v" id="sp-conn">–</span></div>
+        <div><span class="k">iPhone GPU</span><span class="v" id="sp-phone">–</span></div>
+        <div><span class="k">This laptop's GPU</span><span class="v" id="sp-laptop">–</span></div>
+      </div>
+      <ul class="verdict" id="speed-verdict"></ul>
+    </section>
+  </section>
+
+  <template id="gpu-tpl">
+    <div class="card gpu">
+      <div class="gpu-head">
+        <span class="dot"></span>
+        <div>
+          <div class="gpu-name"></div>
+          <div class="dim gpu-sub"></div>
+        </div>
+      </div>
+      <div class="graph-label"><span>GPU busy</span><span class="busy-val">0%</span></div>
+      <canvas class="graph busy" width="440" height="90"></canvas>
+      <div class="graph-label"><span>Data link</span><span class="link-val">0 MB/s</span></div>
+      <canvas class="graph link" width="440" height="60"></canvas>
+      <div class="stats">
+        <div><span class="k">Ping</span><span class="v ping">–</span></div>
+        <div><span class="k">Jobs</span><span class="v jobs">0</span></div>
+        <div><span class="k">Connection</span><span class="v conn">–</span></div>
+        <div><span class="k">Screen on</span><span class="v wake">–</span></div>
+      </div>
+    </div>
+  </template>
+
+  <script src="ui.js"></script>
+</body>
+</html>

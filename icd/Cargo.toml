@@ -1,0 +1,26 @@
+[package]
+name = "phonegpu_icd"
+version = "0.1.0"
+edition = "2021"
+description = "Vulkan driver (ICD) that exposes a connected iPhone's GPU to Windows apps"
+
+[lib]
+name = "phonegpu_icd"
+crate-type = ["cdylib"]
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std", "debug"] }
+serde_json = "1"
+# spv-out only to unlock naga's specialization-constant pass (back::pipeline_constants)
+naga = { version = "27", features = ["spv-in", "wgsl-out", "spv-out"] }
+jpeg-decoder = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+ash = { version = "0.38", features = ["loaded"] }
+naga = { version = "27", features = ["wgsl-in", "spv-out"] }
+# for examples/d3d11_triangle.rs (a DirectX 11 test program, run through DXVK)
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+debug = 1

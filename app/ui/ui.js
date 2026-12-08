@@ -133,11 +133,30 @@ api.onLog(addLog);
 api.state().then(render);
 api.logs().then(lines => lines.forEach(addLog));
 
-// ---- game picker
-function showGame(exe) {
-  $('game-path').textContent = exe || 'No game chosen';
-  $('game-run').disabled = !exe;
-  $('game-run-dual').disabled = !exe;
+// ---- games: a list of added games (Steam or any .exe); the chosen one launches
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function showGame(st) {
+  if (st.error) gameMessage(st.error);
+  const list = $('game-list');
+  list.textContent = '';
+  for (const g of st.games) {
+    const row = el('div', 'model' + (g.exe === st.exe ? ' chosen' : ''));
+    const txt = el('div', 'mtxt');
+    txt.append(el('span', 'mname', g.name), el('span', 'mnote', g.exe));
+    row.append(txt);
+    if (g.appid) row.append(el('span', 'chip', 'Steam'));
+    if (g.missing) row.append(el('span', 'chip bad', 'missing'));
+    else if (g.exe === st.exe) row.append(el('span', 'chip ok', 'chosen'));
+    const rm = el('button', 'mbtn', 'Remove');
+    rm.addEventListener('click', async e => { e.stopPropagation(); showGame(await api.removeGame(g.exe)); });
+    row.append(rm);
+    row.addEventListener('click', async () => { gameMessage(''); showGame(await api.selectGame(g.exe)); });
+    list.append(row);
+  }
+  $('game-empty').hidden = st.games.length > 0;
+  const ok = !!st.exe;
+  $('game-run').disabled = !ok;
+  $('game-run-dual').disabled = !ok;
 }
 function gameMessage(text) {
   $('game-msg').hidden = !text;
@@ -145,6 +164,43 @@ function gameMessage(text) {
 }
 api.game().then(showGame);
 $('game-pick').addEventListener('click', async () => { gameMessage(''); showGame(await api.pickGame()); });
+
+let steamList = [];
+function renderSteam() {
+  const q = $('steam-search').value.trim().toLowerCase();
+  const list = $('steam-list');
+  list.textContent = '';
+  for (const g of steamList.filter(g => !q || g.name.toLowerCase().includes(q))) {
+    const row = el('div', 'model');
+    const txt = el('div', 'mtxt');
+    txt.append(el('span', 'mname', g.name), el('span', 'mnote', g.exe || 'Program not found: you choose it when adding'));
+    const add = el('button', 'mbtn primary', 'Add');
+    add.addEventListener('click', async e => {
+      e.stopPropagation();
+      add.disabled = true;
+      const st = await api.addSteamGame(g.appid);
+      showGame(st);
+      if (!st.error) $('steam-panel').hidden = true;
+      add.disabled = false;
+    });
+    row.append(txt, add);
+    list.append(row);
+  }
+}
+$('game-steam').addEventListener('click', async () => {
+  gameMessage('');
+  $('steam-panel').hidden = false;
+  $('steam-msg').textContent = 'Looking for Steam games…';
+  const r = await api.steamGames();
+  steamList = r.games || [];
+  $('steam-msg').textContent = !r.steam ? 'Steam is not installed on this laptop.'
+    : steamList.length ? `${steamList.length} installed game${steamList.length === 1 ? '' : 's'} (most recently played first).`
+    : 'No installed Steam games found.';
+  renderSteam();
+  $('steam-search').focus();
+});
+$('steam-search').addEventListener('input', renderSteam);
+$('steam-close').addEventListener('click', () => { $('steam-panel').hidden = true; });
 $('game-run').addEventListener('click', async () => {
   gameMessage('');
   const r = await api.launchGame('phone');

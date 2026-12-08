@@ -70,9 +70,19 @@
     </button>
     <section class="card game">
       <div class="game-title">Run a game on the iPhone</div>
-      <div class="dim mono" id="game-path">No game chosen</div>
-      <div class="game-row">
-        <button id="game-pick" class="btn">Choose game…</button>
+      <div class="ai-list" id="game-list"></div>
+      <div class="dim small" id="game-empty">No games yet: add one from Steam or pick its .exe.</div>
+      <div class="game-row" style="margin-top:10px">
+        <button id="game-steam" class="btn">Add Steam game…</button>
+        <button id="game-pick" class="btn">Add other game (.exe)…</button>
+      </div>
+      <div id="steam-panel" class="ai-import" hidden>
+        <div class="row between"><b>Installed Steam games</b><button id="steam-close" class="mbtn">Close</button></div>
+        <input id="steam-search" class="inp" placeholder="Search" autocomplete="off">
+        <div class="ai-list" id="steam-list"></div>
+        <div class="small dim" id="steam-msg"></div>
+      </div>
+      <div class="game-row" style="margin-top:10px">
         <button id="game-run" class="btn primary" disabled>Launch on iPhone</button>
       </div>
       <div class="game-row">
@@ -81,6 +91,8 @@
       <p class="error" id="game-msg" hidden></p>
       <p class="small dim">Experimental: the game runs on this laptop and sends its drawing to the phone, so it needs a fast
         cable link and runs at low frame rates.</p>
+      <p class="small dim"><b>Steam games</b> start with Steam running in the background (PhoneGPU starts it if needed).
+        Games with anti-cheat (Easy Anti-Cheat, BattlEye) usually refuse to run this way.</p>
       <p class="small dim"><b>Dual GPU mode</b> (separate, experimental): the iPhone and this laptop's GPU take turns
         drawing frames, so more frames come out. Effects that blend in the previous frame (motion blur, smoothing) can
         flicker in this mode.</p>

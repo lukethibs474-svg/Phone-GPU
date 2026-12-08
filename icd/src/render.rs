@@ -441,6 +441,45 @@ fn zero_draw_parameters(module: &mut naga::Module) {
     }
 }
 
+/// Vertex positions are computed the same way in every shader that computes them the same way
+/// (WGSL @invariant). Games draw a depth pre-pass and then the colour pass with depth test EQUAL
+/// (Unity URP's depth priming); without this, the phone's compiler may round a long position
+/// calculation (wind-swayed grass, skinned meshes) differently in the two shaders, and the colour
+/// pass then fails the depth test almost everywhere: the object vanishes.
+pub(crate) fn invariant_position(module: &mut naga::Module) {
+    use naga::{Binding, BuiltIn, ShaderStage, TypeInner};
+    let mark = |b: &mut Option<Binding>| {
+        if let Some(Binding::BuiltIn(BuiltIn::Position { invariant })) = b {
+            *invariant = true;
+        }
+    };
+    let mut structs = vec![];
+    for ep in module.entry_points.iter_mut() {
+        if ep.stage != ShaderStage::Vertex {
+            continue;
+        }
+        if let Some(r) = ep.function.result.as_mut() {
+            mark(&mut r.binding);
+            structs.push(r.ty);
+        }
+    }
+    for ty in structs {
+        let mut t = module.types[ty].clone();
+        if let TypeInner::Struct { members, .. } = &mut t.inner {
+            let mut changed = false;
+            for m in members.iter_mut() {
+                if matches!(m.binding, Some(Binding::BuiltIn(BuiltIn::Position { invariant: false }))) {
+                    mark(&mut m.binding);
+                    changed = true;
+                }
+            }
+            if changed {
+                module.types.replace(ty, t);
+            }
+        }
+    }
+}
+
 /// WGSL has no isNan(); x != x is true exactly for NaN.
 pub(crate) fn replace_isnan(module: &mut naga::Module) {
     use naga::{BinaryOperator, Expression, RelationalFunction};
@@ -577,6 +616,7 @@ fn translate_uncached(spirv: &[u8], flip_y: bool, spec: &[(u32, u32)], entry: &s
     let mut module = naga::front::spv::parse_u8_slice(&crate::spirv::prepare(spirv, spec), &opts).map_err(|e| format!("SPIR-V: {e:?}"))?;
     zero_draw_parameters(&mut module);
     replace_isnan(&mut module);
+    invariant_position(&mut module);
     // Keep only the entry point this stage uses.
     module.entry_points.retain(|ep| ep.name == entry);
     let stage = module.entry_points.first().map(|ep| ep.stage).ok_or(format!("entry point {entry} not found"))?;
@@ -3811,6 +3851,24 @@ unsafe extern "system" fn queue_submit(queue: vk::Queue, n: u32, submits: *const
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vertex_positions_are_invariant() {
+        // Both ways a vertex shader can return its position: in a struct, or directly.
+        for src in [
+            "struct O { @builtin(position) p: vec4<f32>, @location(0) c: vec4<f32> }
+@vertex fn main(@location(0) x: vec4<f32>) -> O { return O(sin(x) * 2.0, x); }
+",
+            "@vertex fn main(@location(0) x: vec4<f32>) -> @builtin(position) vec4<f32> { return sin(x); }
+",
+        ] {
+            let mut m = naga::front::wgsl::parse_str(src).unwrap();
+            super::invariant_position(&mut m);
+            let (_, wgsl) = super::finish_wgsl(m, None, &[]).unwrap();
+            assert!(wgsl.contains("@invariant"), "{wgsl}");
+            naga::front::wgsl::parse_str(&wgsl).expect("the result is valid WGSL");
+        }
+    }
+
     #[test]
     fn nan_bitcasts_become_runtime_values() {
         let src = "fn f() -> vec2<f32> {\n    let a = bitcast<f32>(0x7fc00000u);\n    let b = bitcast<vec2<f32>>(vec2<u32>(4294967295u, 4294967295u));\n    let c = bitcast<u32>(a);\n    return b + vec2(a, bitcast<f32>(c));\n}\n";

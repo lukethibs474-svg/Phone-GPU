@@ -1,4 +1,4 @@
-# Runs a game or 3D app on the iPhone's GPU.
+﻿# Runs a game or 3D app on the iPhone's GPU.
 #
 #   Vulkan apps   run directly on the PhoneGPU Vulkan driver.
 #   DirectX 9/10/11 games   go through DXVK (open-source DirectX -> Vulkan), which this script
@@ -136,7 +136,7 @@ if (-not (Test-Path -LiteralPath $IcdDll)) { Fail "The phone driver is missing (
 function Get-ReadyPhone {
     try {
         $s = Invoke-RestMethod -Uri 'http://127.0.0.1:8765/api/status' -TimeoutSec 2
-        return @($s.workers | Where-Object { $_.ready }).Count
+        return @($s.workers | Where-Object { $_.ready -and -not $_.native }).Count   # the iPhone app's AI link is not a GPU
     } catch { return -1 }
 }
 
@@ -196,6 +196,31 @@ if ($Api -eq 'dx') {
 }
 
 # ------------------------------------------------------------------ run it
+# Steam games: started straight from their .exe, most ask Steam to start them instead (and then
+# they'd run on the laptop's GPU). Telling them their Steam id keeps them here; Steam must run.
+$SteamAppId = "$env:PHONEGPU_STEAM_APPID".Trim()
+if ($SteamAppId -match '^\d+$') {
+    $env:SteamAppId = $SteamAppId
+    $env:SteamGameId = $SteamAppId
+    $idFile = Join-Path $GameDir 'steam_appid.txt'
+    if (-not (Test-Path -LiteralPath $idFile)) {
+        try { Set-Content -LiteralPath $idFile -Value $SteamAppId -Encoding ascii -NoNewline } catch {
+            Say "Could not write steam_appid.txt next to the game ($($_.Exception.Message)); it may restart through Steam." 'Yellow'
+        }
+    }
+    if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) {
+        $steamExe = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamExe
+        if ($steamExe -and (Test-Path -LiteralPath $steamExe)) {
+            Say 'Starting Steam (the game needs it running)...' 'Cyan'
+            Start-Process -FilePath $steamExe -ArgumentList '-silent'
+            for ($i = 0; $i -lt 30 -and -not (Get-Process -Name steamwebhelper -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+            Start-Sleep -Seconds 5   # let Steam sign in
+        } else {
+            Say 'Steam is not running; start Steam if the game asks for it.' 'Yellow'
+        }
+    }
+}
+
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $env:VK_DRIVER_FILES = $IcdJson       # only the phone driver is visible to the game
 $env:VK_ICD_FILENAMES = $IcdJson      # same, for older Vulkan loaders

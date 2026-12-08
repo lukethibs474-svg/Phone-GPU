@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { AI_MODELS, GPU_BENCH, PhoneGpuDaemon } from '../phonegpud/daemon.js';
 import { probeVideo, transcodeVideo } from './video.js';
+import { steamGames } from './steam.js';
 import { GameOverlay } from './overlay.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -62,16 +63,58 @@ ipcMain.handle('logs', () => logs);
 // ---- games: pick an .exe here and start it through the launcher (no drag-and-drop needed)
 const root = join(here, '..');
 const gameFile = () => join(app.getPath('userData'), 'game.json');
-const savedGame = () => { try { return JSON.parse(readFileSync(gameFile(), 'utf8')).exe || null; } catch { return null; } };
-ipcMain.handle('game', () => savedGame());
+// game.json: { exe: the chosen game, games: [{ name, exe, appid? }] } (older files have only exe)
+function gameList() {
+  let d = {};
+  try { d = JSON.parse(readFileSync(gameFile(), 'utf8')); } catch {}
+  const games = Array.isArray(d.games) ? d.games.filter(g => g?.exe) : [];
+  if (d.exe && !games.some(g => g.exe === d.exe)) games.unshift({ name: basename(d.exe, extname(d.exe)), exe: d.exe });
+  return { exe: d.exe && games.some(g => g.exe === d.exe) ? d.exe : games[0]?.exe || null, games };
+}
+function saveGames(d) { writeFileSync(gameFile(), JSON.stringify(d, null, 2)); return gameState(); }
+const gameState = () => {
+  const d = gameList();
+  return { ...d, games: d.games.map(g => ({ ...g, missing: !existsSync(g.exe) })) };
+};
+const savedGame = () => gameList().games.find(g => g.exe === gameList().exe) || null;
+function addGame(entry) {
+  const d = gameList();
+  d.games = [entry, ...d.games.filter(g => g.exe.toLowerCase() !== entry.exe.toLowerCase())];
+  d.exe = entry.exe;
+  return saveGames(d);
+}
+ipcMain.handle('game', () => gameState());
 ipcMain.handle('pick-game', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Choose the game to run on your iPhone', properties: ['openFile'],
     filters: [{ name: 'Programs', extensions: ['exe'] }],
   });
-  if (r.canceled || !r.filePaths[0]) return savedGame();
-  writeFileSync(gameFile(), JSON.stringify({ exe: r.filePaths[0] }));
-  return r.filePaths[0];
+  if (r.canceled || !r.filePaths[0]) return gameState();
+  const exe = r.filePaths[0];
+  // A game inside a Steam library keeps its Steam id, so it starts the Steam way.
+  const steamGame = (await steamGames().catch(() => ({ games: [] }))).games
+    .find(g => exe.toLowerCase().startsWith(g.folder.toLowerCase() + '\\'));
+  return addGame({ name: steamGame?.name || basename(exe, extname(exe)), exe, ...(steamGame ? { appid: steamGame.appid } : {}) });
+});
+ipcMain.handle('steam-games', () => steamGames().catch(e => ({ steam: null, games: [], error: e.message })));
+ipcMain.handle('add-steam-game', async (_e, appid, exe) => {
+  const g = (await steamGames()).games.find(x => x.appid === String(appid));
+  if (!g) return { ...gameState(), error: 'That game is not installed in Steam any more.' };
+  let chosen = exe || g.exe;
+  if (!chosen) {
+    const r = await dialog.showOpenDialog(win, { title: `Choose ${g.name}'s program`, defaultPath: g.folder, properties: ['openFile'],
+      filters: [{ name: 'Programs', extensions: ['exe'] }] });
+    if (r.canceled || !r.filePaths[0]) return gameState();
+    chosen = r.filePaths[0];
+  }
+  return addGame({ name: g.name, exe: chosen, appid: g.appid });
+});
+ipcMain.handle('select-game', (_e, exe) => { const d = gameList(); if (d.games.some(g => g.exe === exe)) d.exe = exe; return saveGames(d); });
+ipcMain.handle('remove-game', (_e, exe) => {
+  const d = gameList();
+  d.games = d.games.filter(g => g.exe !== exe);
+  if (d.exe === exe) d.exe = d.games[0]?.exe || null;
+  return saveGames(d);
 });
 // Dual-GPU mode: a hidden worker page in this app renders every other frame on the laptop's GPU.
 let laptopGpu = null;
@@ -91,9 +134,11 @@ function closeLaptopGpu() {
 }
 
 ipcMain.handle('launch-game', async (_e, mode) => {
-  const exe = savedGame();
+  const game = savedGame();
+  const exe = game?.exe;
   const dual = mode === 'dual';
-  if (!exe || !existsSync(exe)) return { ok: false, error: 'Choose the game first.' };
+  if (!exe) return { ok: false, error: 'Choose the game first.' };
+  if (!existsSync(exe)) return { ok: false, error: `${game.name} is not at ${exe} any more (uninstalled or moved?). Add it again.` };
   if (!daemon.status().running) return { ok: false, error: 'Turn the switch on and connect your iPhone first.' };
   if (dual) {
     openLaptopGpu();
@@ -106,8 +151,8 @@ ipcMain.handle('launch-game', async (_e, mode) => {
   // The launcher needs a console window: it asks before downloading DXVK and reports problems.
   const script = join(root, 'launcher', 'run-on-phone.ps1');
   spawn('cmd.exe', ['/c', 'start', 'PhoneGPU game', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, exe],
-    { cwd: root, detached: true, stdio: 'ignore', windowsHide: false, env: { ...process.env, PHONEGPU_DUAL_GPU: dual ? '1' : '0' } }).unref();
-  daemon.log(dual ? `starting ${exe} in dual-GPU mode (iPhone + laptop GPU)` : `starting ${exe} on the iPhone GPU`);
+    { cwd: root, detached: true, stdio: 'ignore', windowsHide: false, env: { ...process.env, PHONEGPU_DUAL_GPU: dual ? '1' : '0', PHONEGPU_STEAM_APPID: game.appid || '' } }).unref();
+  daemon.log(dual ? `starting ${game.name} in dual-GPU mode (iPhone + laptop GPU)` : `starting ${game.name} on the iPhone GPU`);
   return { ok: true };
 });
 // ---- speed test: link and phone GPU (the laptop GPU half runs in the window, ui.js)
